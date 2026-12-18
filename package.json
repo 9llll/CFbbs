@@ -1,6 +1,6 @@
 {
   "name": "cfbbs",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "羡鱼社区 — 基于 Cloudflare Pages Functions + D1 的轻量论坛，UI 布局参考 www.3x3.top",
   "type": "module",

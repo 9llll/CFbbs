@@ -88,6 +88,20 @@ export function debounce(fn, wait = 250) {
   }
 }
 
+// 生成随机密码（去掉 0/O/1/l/I 等易混淆字符）
+export function randomPassword(length = 10) {
+  const chars = 'abcdefghjkmnpqrstuvwxyzACDEFGHJKLMNPQRSTUVWXYZ23456789'
+  const out = []
+  try {
+    const buf = new Uint8Array(length)
+    crypto.getRandomValues(buf)
+    for (let i = 0; i < length; i++) out.push(chars[buf[i] % chars.length])
+  } catch {
+    for (let i = 0; i < length; i++) out.push(chars[Math.floor(Math.random() * chars.length)])
+  }
+  return out.join('')
+}
+
 export function buildQuery(base, params) {
   const usp = new URLSearchParams()
   for (const [k, v] of Object.entries(params || {})) {

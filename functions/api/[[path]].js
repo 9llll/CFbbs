@@ -15,6 +15,11 @@ function startOfTodayCST() {
   return Math.floor((now + 8 * 3600) / 86400) * 86400 - 8 * 3600
 }
 
+// 把以 CST 零点为起点的日时间戳格式化为 YYYY-MM-DD
+function cstDateKey(dayStartTs) {
+  return new Date((dayStartTs + 8 * 3600) * 1000).toISOString().slice(0, 10)
+}
+
 function safeDecode(s) {
   try {
     return decodeURIComponent(s)
@@ -293,7 +298,8 @@ async function handleDeleteThread(env, id, user) {
 
 async function handleAdminOverview(env) {
   const today = startOfTodayCST()
-  const [statsRow, recentThreadsRes, recentUsersRes, recentRepliesRes] = await Promise.all([
+  const weekStart = today - 6 * 86400
+  const [statsRow, recentThreadsRes, recentUsersRes, recentRepliesRes, threadTrendRes, replyTrendRes] = await Promise.all([
     env.DB.prepare(
       `SELECT (SELECT COUNT(*) FROM threads) AS threads,
               (SELECT COUNT(*) FROM replies) AS replies,
@@ -302,7 +308,11 @@ async function handleAdminOverview(env) {
               (SELECT COUNT(*) FROM likes) AS likes,
               (SELECT COUNT(*) FROM threads WHERE created_at >= ?) AS today_threads,
               (SELECT COUNT(*) FROM replies WHERE created_at >= ?) AS today_replies,
-              (SELECT COUNT(*) FROM users WHERE created_at >= ?) AS today_users`
+              (SELECT COUNT(*) FROM users WHERE created_at >= ?) AS today_users,
+              (SELECT COUNT(*) FROM threads WHERE is_pinned = 1) AS pinned_threads,
+              (SELECT COUNT(*) FROM threads WHERE is_essence = 1) AS essence_threads,
+              (SELECT COUNT(*) FROM threads WHERE is_locked = 1) AS locked_threads,
+              (SELECT COUNT(*) FROM threads WHERE replies_count = 0) AS zero_reply_threads`
     )
       .bind(today, today, today)
       .first(),
@@ -323,7 +333,41 @@ async function handleAdminOverview(env) {
        FROM replies r JOIN users u ON u.id = r.user_id JOIN threads t ON t.id = r.thread_id
        ORDER BY r.created_at DESC, r.id DESC LIMIT 6`
     ).all(),
+    env.DB.prepare(
+      "SELECT date(created_at + 28800, 'unixepoch') AS d, COUNT(*) AS c FROM threads WHERE created_at >= ? GROUP BY d"
+    )
+      .bind(weekStart)
+      .all(),
+    env.DB.prepare(
+      "SELECT date(created_at + 28800, 'unixepoch') AS d, COUNT(*) AS c FROM replies WHERE created_at >= ? GROUP BY d"
+    )
+      .bind(weekStart)
+      .all(),
   ])
+
+  // 近 7 天（含今天）每天的主题与回复数，缺失的日期补 0
+  const trendMap = new Map()
+  for (let i = 0; i < 7; i++) {
+    const dayStart = weekStart + i * 86400
+    const key = cstDateKey(dayStart)
+    const weekday = '日一二三四五六'[new Date((dayStart + 8 * 3600) * 1000).getUTCDay()]
+    trendMap.set(key, {
+      date: key.slice(5),
+      full: key,
+      weekday: `周${weekday}`,
+      threads: 0,
+      replies: 0,
+      isToday: dayStart === today,
+    })
+  }
+  for (const row of threadTrendRes.results || []) {
+    const day = trendMap.get(row.d)
+    if (day) day.threads = row.c
+  }
+  for (const row of replyTrendRes.results || []) {
+    const day = trendMap.get(row.d)
+    if (day) day.replies = row.c
+  }
 
   return json({
     stats: {
@@ -335,7 +379,12 @@ async function handleAdminOverview(env) {
       todayThreads: statsRow?.today_threads ?? 0,
       todayReplies: statsRow?.today_replies ?? 0,
       todayUsers: statsRow?.today_users ?? 0,
+      pinnedThreads: statsRow?.pinned_threads ?? 0,
+      essenceThreads: statsRow?.essence_threads ?? 0,
+      lockedThreads: statsRow?.locked_threads ?? 0,
+      zeroReplyThreads: statsRow?.zero_reply_threads ?? 0,
     },
+    trend: [...trendMap.values()],
     recentThreads: (recentThreadsRes.results || []).map((r) => ({
       id: r.id, title: r.title, is_pinned: !!r.is_pinned, is_essence: !!r.is_essence, is_locked: !!r.is_locked,
       replies_count: r.replies_count, created_at: r.created_at, board_name: r.board_name, board_color: r.board_color,
@@ -357,34 +406,146 @@ async function handleAdminThreads(env, url) {
   const page = pageParam(p.get('page'))
   const limit = 15
   const q = cleanLine(p.get('q') || '', 40)
+  const filter = ['pinned', 'essence', 'locked', 'zero'].includes(p.get('filter')) ? p.get('filter') : ''
+  const searchConds = []
+  const searchBinds = []
+  if (q) {
+    const like = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`
+    searchConds.push("(t.title LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\')")
+    searchBinds.push(like, like)
+  }
+  const filterSql =
+    { pinned: 't.is_pinned = 1', essence: 't.is_essence = 1', locked: 't.is_locked = 1', zero: 't.replies_count = 0' }[filter] || ''
+  const conds = [...searchConds]
+  if (filterSql) conds.push(filterSql)
+  const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : ''
+  const baseWhereSql = searchConds.length ? `WHERE ${searchConds.join(' AND ')}` : ''
+  const from = 'FROM threads t JOIN boards b ON b.id = t.board_id JOIN users u ON u.id = t.user_id'
+  const fromForCount = 'FROM threads t JOIN users u ON u.id = t.user_id'
+  // 先用一次轻量计数拿到总数，避免越界分页导致列表为空
+  const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS c ${from} ${whereSql}`).bind(...searchBinds).first()
+  const total = totalRow?.c ?? 0
+  const pages = Math.max(1, Math.ceil(total / limit))
+  const safePage = Math.min(page, pages)
+
+  const [countsRow, listRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT COUNT(*) AS all_count,
+              COALESCE(SUM(CASE WHEN t.is_pinned = 1 THEN 1 ELSE 0 END), 0) AS pinned,
+              COALESCE(SUM(CASE WHEN t.is_essence = 1 THEN 1 ELSE 0 END), 0) AS essence,
+              COALESCE(SUM(CASE WHEN t.is_locked = 1 THEN 1 ELSE 0 END), 0) AS locked,
+              COALESCE(SUM(CASE WHEN t.replies_count = 0 THEN 1 ELSE 0 END), 0) AS zero
+       ${fromForCount} ${baseWhereSql}`
+    )
+      .bind(...searchBinds)
+      .first(),
+    env.DB.prepare(
+      `SELECT t.id, t.title, t.is_pinned, t.is_essence, t.is_locked, t.views, t.likes, t.replies_count, t.created_at,
+              b.name AS board_name, b.slug AS board_slug, b.color AS board_color,
+              u.username AS author_username, u.color AS author_color
+       ${from} ${whereSql} ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`
+    )
+      .bind(...searchBinds, limit, (safePage - 1) * limit)
+      .all(),
+  ])
+  const rows = listRes.results || []
+
+  return json({
+    items: rows.map((r) => ({
+      id: r.id, title: r.title, is_pinned: !!r.is_pinned, is_essence: !!r.is_essence, is_locked: !!r.is_locked,
+      views: r.views, likes: r.likes, replies_count: r.replies_count, created_at: r.created_at,
+      board: { name: r.board_name, slug: r.board_slug, color: r.board_color },
+      author: { username: r.author_username, color: r.author_color },
+    })),
+    counts: {
+      all: countsRow?.all_count ?? 0,
+      pinned: countsRow?.pinned ?? 0,
+      essence: countsRow?.essence ?? 0,
+      locked: countsRow?.locked ?? 0,
+      zero: countsRow?.zero ?? 0,
+    },
+    filter,
+    page: safePage,
+    pages,
+    total,
+    pageSize: limit,
+  })
+}
+
+// 主题批量操作：置顶 / 加精 / 锁定及其取消，以及批量删除
+async function handleAdminBatchThreads(env, request) {
+  const body = await readBody(request)
+  const raw = Array.isArray(body.ids) ? body.ids : []
+  const ids = [...new Set(raw.map((n) => parseInt(n, 10)).filter((n) => Number.isInteger(n) && n > 0 && n < 1e10))].slice(0, 50)
+  if (!ids.length) return fail('请先选择要操作的主题')
+  const action = String(body.action || '')
+  const ph = ids.map(() => '?').join(',')
+  const flagAction = {
+    pin: ['is_pinned', 1],
+    unpin: ['is_pinned', 0],
+    essence: ['is_essence', 1],
+    unessence: ['is_essence', 0],
+    lock: ['is_locked', 1],
+    unlock: ['is_locked', 0],
+  }[action]
+
+  if (flagAction) {
+    const [col, val] = flagAction
+    const res = await env.DB.prepare(`UPDATE threads SET ${col} = ? WHERE id IN (${ph})`).bind(val, ...ids).run()
+    return json({ ok: true, action, affected: res.meta?.changes ?? 0 })
+  }
+  if (action === 'delete') {
+    const existing = await env.DB.prepare(`SELECT COUNT(*) AS c FROM threads WHERE id IN (${ph})`).bind(...ids).first()
+    await env.DB.batch([
+      env.DB.prepare(
+        `DELETE FROM likes WHERE (target_type = 'thread' AND target_id IN (${ph}))
+           OR (target_type = 'reply' AND target_id IN (SELECT id FROM replies WHERE thread_id IN (${ph})))`
+      ).bind(...ids, ...ids),
+      env.DB.prepare(`DELETE FROM thread_tags WHERE thread_id IN (${ph})`).bind(...ids),
+      env.DB.prepare(`DELETE FROM replies WHERE thread_id IN (${ph})`).bind(...ids),
+      env.DB.prepare(`DELETE FROM threads WHERE id IN (${ph})`).bind(...ids),
+    ])
+    return json({ ok: true, action, affected: existing?.c ?? 0 })
+  }
+  return fail('不支持的操作类型')
+}
+
+async function handleAdminReplies(env, url) {
+  const p = url.searchParams
+  const page = pageParam(p.get('page'))
+  const limit = 15
+  const q = cleanLine(p.get('q') || '', 40)
   const where = []
   const binds = []
   if (q) {
     const like = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`
-    where.push("(t.title LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\')")
-    binds.push(like, like)
+    where.push("(r.content LIKE ? ESCAPE '\\' OR t.title LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\')")
+    binds.push(like, like, like)
   }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
-  const from = 'FROM threads t JOIN boards b ON b.id = t.board_id JOIN users u ON u.id = t.user_id'
+  const from = 'FROM replies r JOIN threads t ON t.id = r.thread_id JOIN users u ON u.id = r.user_id'
   const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS c ${from} ${whereSql}`).bind(...binds).first()
   const total = totalRow?.c ?? 0
   const pages = Math.max(1, Math.ceil(total / limit))
   const safePage = Math.min(page, pages)
   const listRes = await env.DB.prepare(
-    `SELECT t.id, t.title, t.is_pinned, t.is_essence, t.is_locked, t.views, t.likes, t.replies_count, t.created_at,
-            b.name AS board_name, b.slug AS board_slug, b.color AS board_color,
-            u.username AS author_username, u.color AS author_color
-     ${from} ${whereSql} ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`
+    `SELECT r.id, r.thread_id, r.floor, r.content, r.likes, r.quote_username, r.created_at,
+            t.title AS thread_title, u.username AS author_username, u.color AS author_color, u.role AS author_role
+     ${from} ${whereSql} ORDER BY r.created_at DESC, r.id DESC LIMIT ? OFFSET ?`
   )
     .bind(...binds, limit, (safePage - 1) * limit)
     .all()
 
   return json({
     items: (listRes.results || []).map((r) => ({
-      id: r.id, title: r.title, is_pinned: !!r.is_pinned, is_essence: !!r.is_essence, is_locked: !!r.is_locked,
-      views: r.views, likes: r.likes, replies_count: r.replies_count, created_at: r.created_at,
-      board: { name: r.board_name, slug: r.board_slug, color: r.board_color },
-      author: { username: r.author_username, color: r.author_color },
+      id: r.id,
+      floor: r.floor,
+      excerpt: cleanText(r.content, 140),
+      quote_username: r.quote_username || null,
+      likes: r.likes,
+      created_at: r.created_at,
+      thread: { id: r.thread_id, title: r.thread_title },
+      author: { username: r.author_username, color: r.author_color, role: r.author_role },
     })),
     page: safePage,
     pages,
@@ -398,26 +559,46 @@ async function handleAdminUsers(env, url) {
   const page = pageParam(p.get('page'))
   const limit = 12
   const q = cleanLine(p.get('q') || '', 24)
-  const where = []
-  const binds = []
+  const role = ['admin', 'user'].includes(p.get('role')) ? p.get('role') : ''
+  const searchConds = []
+  const searchBinds = []
   if (q) {
     const like = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`
-    where.push("u.username LIKE ? ESCAPE '\\'")
-    binds.push(like)
+    searchConds.push("u.username LIKE ? ESCAPE '\\'")
+    searchBinds.push(like)
   }
-  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+  const conds = [...searchConds]
+  const binds = [...searchBinds]
+  if (role) {
+    conds.push('u.role = ?')
+    binds.push(role)
+  }
+  const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : ''
+  const baseWhereSql = searchConds.length ? `WHERE ${searchConds.join(' AND ')}` : ''
+
   const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS c FROM users u ${whereSql}`).bind(...binds).first()
   const total = totalRow?.c ?? 0
   const pages = Math.max(1, Math.ceil(total / limit))
   const safePage = Math.min(page, pages)
-  const listRes = await env.DB.prepare(
-    `SELECT u.id, u.username, u.role, u.color, u.bio, u.created_at, u.last_seen_at,
-            (SELECT COUNT(*) FROM threads t WHERE t.user_id = u.id) AS threads,
-            (SELECT COUNT(*) FROM replies r WHERE r.user_id = u.id) AS replies
-     FROM users u ${whereSql} ORDER BY u.id ASC LIMIT ? OFFSET ?`
-  )
-    .bind(...binds, limit, (safePage - 1) * limit)
-    .all()
+
+  const [countsRow, listRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT COUNT(*) AS all_count,
+              COALESCE(SUM(CASE WHEN u.role = 'admin' THEN 1 ELSE 0 END), 0) AS admins,
+              COALESCE(SUM(CASE WHEN u.role = 'user' THEN 1 ELSE 0 END), 0) AS users
+       FROM users u ${baseWhereSql}`
+    )
+      .bind(...searchBinds)
+      .first(),
+    env.DB.prepare(
+      `SELECT u.id, u.username, u.role, u.color, u.bio, u.created_at, u.last_seen_at,
+              (SELECT COUNT(*) FROM threads t WHERE t.user_id = u.id) AS threads,
+              (SELECT COUNT(*) FROM replies r WHERE r.user_id = u.id) AS replies
+       FROM users u ${whereSql} ORDER BY u.id ASC LIMIT ? OFFSET ?`
+    )
+      .bind(...binds, limit, (safePage - 1) * limit)
+      .all(),
+  ])
 
   return json({
     items: (listRes.results || []).map((u) => ({
@@ -425,11 +606,32 @@ async function handleAdminUsers(env, url) {
       created_at: u.created_at, last_seen_at: u.last_seen_at || u.created_at,
       threads: u.threads, replies: u.replies,
     })),
+    counts: {
+      all: countsRow?.all_count ?? 0,
+      admins: countsRow?.admins ?? 0,
+      users: countsRow?.users ?? 0,
+    },
+    role,
     page: safePage,
     pages,
     total,
     pageSize: limit,
   })
+}
+
+// 管理员重置用户密码：写入新哈希并清空该用户全部登录会话
+async function handleAdminResetPassword(env, request, id) {
+  const body = await readBody(request)
+  const password = typeof body.password === 'string' ? body.password : ''
+  if (password.length < 6 || password.length > 72) return fail('密码长度需在 6-72 位之间')
+  const target = await env.DB.prepare('SELECT id, username FROM users WHERE id = ?').bind(id).first()
+  if (!target) return fail('用户不存在', 404)
+  const hash = await hashPassword(password)
+  await env.DB.batch([
+    env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(hash, id),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
+  ])
+  return json({ ok: true, user: { id: target.id, username: target.username } })
 }
 
 async function handleAdminUpdateUser(env, request, id, actor) {
@@ -694,7 +896,14 @@ export async function onRequest(context) {
       if (user.role !== 'admin') return fail('仅管理员可以访问管理后台', 403)
       if (path === '/admin/overview' && method === 'GET') return await handleAdminOverview(env)
       if (path === '/admin/threads' && method === 'GET') return await handleAdminThreads(env, url)
+      if (path === '/admin/threads/batch' && method === 'POST') return await handleAdminBatchThreads(env, request)
+      if (path === '/admin/replies' && method === 'GET') return await handleAdminReplies(env, url)
       if (path === '/admin/users' && method === 'GET') return await handleAdminUsers(env, url)
+      const pm = path.match(/^\/admin\/users\/(\d{1,10})\/password$/)
+      if (pm) {
+        if (method === 'POST') return await handleAdminResetPassword(env, request, parseInt(pm[1], 10))
+        return fail('不支持的请求方法', 405)
+      }
       const am = path.match(/^\/admin\/users\/(\d{1,10})$/)
       if (am) {
         const id = parseInt(am[1], 10)

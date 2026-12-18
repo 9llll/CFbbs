@@ -1,7 +1,7 @@
 // 应用入口：路由、全局壳层（导航 / 分区 / 右侧栏 / 抽屉）、事件委托
 import { api } from './api.js'
 import { icon, brandMark } from './icons.js'
-import { escapeHtml, avatarHtml, buildQuery, toast } from './util.js'
+import { escapeHtml, avatarHtml, buildQuery, toast, randomPassword } from './util.js'
 import { renderMarkdown } from './markdown.js'
 import { state, setUser, setViewMode } from './store.js'
 import * as views from './views.js'
@@ -240,6 +240,7 @@ function highlightNav(route) {
 async function renderRoute({ scrollTop = true } = {}) {
   const token = ++renderToken
   let route = parseRoute()
+  closeModal()
   closeDropdowns()
   closeDrawer()
   if (scrollTop) window.scrollTo(0, 0)
@@ -285,6 +286,7 @@ async function renderRoute({ scrollTop = true } = {}) {
   if (token !== renderToken) return
 
   document.title = view.title
+  document.body.classList.toggle('admin-layout', view.layout === 'admin')
   $('main').innerHTML = view.html
   currentRail = view.rail || { kind: 'home' }
   $('right-rail').innerHTML = views.renderRightRail(currentRail)
@@ -403,12 +405,17 @@ function cancelQuote() {
 }
 
 async function deleteReply(id) {
+  const inAdmin = parseRoute().name === 'admin'
   if (!window.confirm('确定删除这条回复吗？删除后楼层会重新编号。')) return
   try {
     const res = await api(`/replies/${id}`, { method: 'DELETE' })
     toast('回复已删除', 'success')
-    history.replaceState(null, '', `/t/${res.thread_id}`)
     await refreshMeta()
+    if (inAdmin) {
+      await reloadRoute()
+      return
+    }
+    history.replaceState(null, '', `/t/${res.thread_id}`)
     await reloadRoute()
   } catch (err) {
     toast(err.message || '删除失败', 'error')
@@ -476,6 +483,170 @@ async function adminFlag(btn) {
     await reloadRoute()
   } catch (err) {
     toast(err.message || '操作失败', 'error')
+  }
+}
+
+/* ------------------------------ 管理后台交互 ------------------------------ */
+
+const BATCH_TEXT = {
+  pin: { on: '置顶', off: '取消置顶', doneOn: '已置顶', doneOff: '已取消置顶' },
+  essence: { on: '加精', off: '取消精华', doneOn: '已加精', doneOff: '已取消精华' },
+  lock: { on: '锁定', off: '解锁', doneOn: '已锁定', doneOff: '已解锁' },
+}
+
+function getCheckedThreads() {
+  return Array.from(document.querySelectorAll('.adm-check:checked'))
+}
+
+function updateBatchBar() {
+  const bar = $('adm-batchbar')
+  if (!bar) return
+  const checks = Array.from(document.querySelectorAll('.adm-check'))
+  const selected = checks.filter((c) => c.checked)
+  const count = selected.length
+  const counter = $('adm-sel-count')
+  if (counter) counter.textContent = String(count)
+  bar.hidden = count === 0
+  const all = $('adm-check-all')
+  if (all) {
+    all.checked = checks.length > 0 && count === checks.length
+    all.indeterminate = count > 0 && count < checks.length
+  }
+  bar.querySelectorAll('[data-batch-label]').forEach((labelEl) => {
+    const btn = labelEl.closest('[data-action="admin-batch"]')
+    const flag = btn?.dataset.flag
+    const text = BATCH_TEXT[flag]
+    if (!text) return
+    const dataKey = flag === 'pin' ? 'pinned' : flag
+    const allOn = selected.every((c) => c.dataset[dataKey] === '1')
+    labelEl.textContent = allOn ? text.off : text.on
+    btn.dataset.mode = allOn ? 'off' : 'on'
+    btn.classList.toggle('active', allOn)
+  })
+}
+
+function adminClearSelection() {
+  document.querySelectorAll('.adm-check').forEach((c) => {
+    c.checked = false
+  })
+  updateBatchBar()
+}
+
+async function adminBatch(btn) {
+  const flag = btn.dataset.flag
+  const ids = getCheckedThreads().map((c) => Number(c.dataset.threadId))
+  if (!ids.length) return
+  const text = BATCH_TEXT[flag]
+  let action
+  let confirmText
+  if (flag === 'delete') {
+    action = 'delete'
+    confirmText = `确定删除选中的 ${ids.length} 篇主题吗？这些主题下的全部回复与点赞也会一并删除，且无法恢复。`
+  } else if (text) {
+    const on = btn.dataset.mode !== 'off'
+    action = on ? flag : `un${flag}`
+    confirmText = on
+      ? `确定对选中的 ${ids.length} 篇主题执行「${text.on}」吗？`
+      : `确定取消选中的 ${ids.length} 篇主题的「${text.on}」吗？`
+  } else {
+    return
+  }
+  if (!window.confirm(confirmText)) return
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  try {
+    const res = await api('/admin/threads/batch', { method: 'POST', body: { ids, action } })
+    const affected = res.affected ?? ids.length
+    let done
+    if (flag === 'delete') done = `已删除 ${affected} 篇主题`
+    else done = `${action.startsWith('un') ? text.doneOff : text.doneOn}（${affected} 篇）`
+    toast(done, 'success')
+    await refreshMeta()
+    await reloadRoute()
+  } catch (err) {
+    toast(err.message || '批量操作失败', 'error')
+    delete btn.dataset.busy
+  }
+}
+
+function openModal(html) {
+  const root = $('modal-root')
+  if (!root) return
+  root.innerHTML = `<div class="modal-backdrop"><div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">${html}</div></div>`
+  document.body.classList.add('modal-open')
+  const focusEl = root.querySelector('input')
+  if (focusEl) {
+    setTimeout(() => {
+      focusEl.focus()
+      if (focusEl.select) focusEl.select()
+    }, 30)
+  }
+}
+
+function closeModal() {
+  const root = $('modal-root')
+  if (!root || !root.innerHTML) return
+  root.innerHTML = ''
+  document.body.classList.remove('modal-open')
+}
+
+function adminResetPassword(btn) {
+  const { id, name = '' } = btn.dataset
+  const pwd = randomPassword(10)
+  openModal(`<div class="modal-head">
+      <span class="modal-icon">${icon('key', 18)}</span>
+      <div class="modal-head-text">
+        <h3 class="modal-title" id="modal-title">重置密码</h3>
+        <p class="modal-sub">为用户「${escapeHtml(name)}」设置一个新的登录密码</p>
+      </div>
+      <button class="icon-btn modal-x" type="button" data-action="modal-close" aria-label="关闭">${icon('x', 16)}</button>
+    </div>
+    <form class="modal-form" id="admin-reset-form" data-id="${escapeHtml(String(id))}" data-name="${escapeHtml(name)}" novalidate>
+      <label class="modal-label" for="reset-password">新密码</label>
+      <div class="modal-input-row">
+        <input class="text-input" id="reset-password" name="password" type="text" value="${pwd}" minlength="6" maxlength="72" autocomplete="off" spellcheck="false">
+        <button class="btn btn-soft btn-sm" type="button" data-action="modal-gen-password">${icon('refresh-cw', 14)}换一个</button>
+      </div>
+      <p class="modal-hint">${icon('info', 13)}<span>6–72 位字符。保存后该用户的所有登录会话会立即失效，需要用新密码重新登录；请通过可信渠道告知对方。</span></p>
+      <p class="form-error" id="reset-error" hidden></p>
+      <div class="modal-actions">
+        <button class="btn btn-soft btn-sm" type="button" data-action="modal-close">取消</button>
+        <button class="btn btn-primary btn-sm" type="submit" id="reset-submit">${icon('check', 14)}确认重置</button>
+      </div>
+    </form>`)
+}
+
+async function submitResetPassword(form) {
+  const { id, name = '' } = form.dataset
+  const password = form.password.value.trim()
+  const errEl = $('reset-error')
+  if (errEl) errEl.hidden = true
+  if (password.length < 6 || password.length > 72) {
+    if (errEl) {
+      errEl.textContent = '密码长度需在 6-72 位之间'
+      errEl.hidden = false
+    }
+    form.password.focus()
+    return
+  }
+  const submitBtn = $('reset-submit')
+  if (submitBtn) {
+    submitBtn.disabled = true
+    submitBtn.textContent = '保存中…'
+  }
+  try {
+    await api(`/admin/users/${encodeURIComponent(id)}/password`, { method: 'POST', body: { password } })
+    closeModal()
+    toast(`已将「${name}」的密码重置为 ${password}，原登录会话已失效`, 'success', 6000)
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message || '重置失败，请稍后再试'
+      errEl.hidden = false
+    }
+    if (submitBtn) {
+      submitBtn.disabled = false
+      submitBtn.innerHTML = `${icon('check', 14)}确认重置`
+    }
   }
 }
 
@@ -635,6 +806,12 @@ async function submitReply(form) {
 
 function bindEvents() {
   document.addEventListener('click', async (e) => {
+    // 点击弹窗遮罩关闭
+    if (e.target.classList && e.target.classList.contains('modal-backdrop')) {
+      closeModal()
+      return
+    }
+
     // 编辑/预览切换
     const tabBtn = e.target.closest('[data-editor-tab]')
     if (tabBtn) {
@@ -704,12 +881,33 @@ function bindEvents() {
       case 'admin-flag':
         await adminFlag(actionEl)
         break
+      case 'admin-batch':
+        await adminBatch(actionEl)
+        break
+      case 'admin-clear-sel':
+        adminClearSelection()
+        break
       case 'admin-role':
         await adminSetRole(actionEl)
+        break
+      case 'admin-reset-password':
+        adminResetPassword(actionEl)
         break
       case 'admin-delete-user':
         await adminDeleteUser(actionEl)
         break
+      case 'modal-close':
+        closeModal()
+        break
+      case 'modal-gen-password': {
+        const input = $('reset-password')
+        if (input) {
+          input.value = randomPassword(10)
+          input.focus()
+          input.select()
+        }
+        break
+      }
       case 'copy-link': {
         const ok = await copyText(location.href)
         toast(ok ? '链接已复制到剪贴板' : '复制失败，请手动复制地址栏链接', ok ? 'success' : 'error')
@@ -765,10 +963,29 @@ function bindEvents() {
       navigate(buildQuery('/search', { q }))
     } else if (form.id === 'admin-thread-search') {
       e.preventDefault()
-      navigate(buildQuery('/admin', { tab: 'threads', q: form.q.value.trim() }))
+      navigate(buildQuery('/admin', { tab: 'threads', q: form.q.value.trim(), filter: form.elements.namedItem('filter')?.value || '' }))
     } else if (form.id === 'admin-user-search') {
       e.preventDefault()
-      navigate(buildQuery('/admin', { tab: 'users', q: form.q.value.trim() }))
+      navigate(buildQuery('/admin', { tab: 'users', q: form.q.value.trim(), role: form.elements.namedItem('role')?.value || '' }))
+    } else if (form.id === 'admin-reply-search') {
+      e.preventDefault()
+      navigate(buildQuery('/admin', { tab: 'replies', q: form.q.value.trim() }))
+    } else if (form.id === 'admin-reset-form') {
+      e.preventDefault()
+      await submitResetPassword(form)
+    }
+  })
+
+  document.addEventListener('change', (e) => {
+    const target = e.target
+    if (!target || !target.classList) return
+    if (target.id === 'adm-check-all') {
+      document.querySelectorAll('.adm-check').forEach((c) => {
+        c.checked = target.checked
+      })
+      updateBatchBar()
+    } else if (target.classList.contains('adm-check')) {
+      updateBatchBar()
     }
   })
 
@@ -781,6 +998,7 @@ function bindEvents() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      closeModal()
       closeDrawer()
       closeDropdowns()
       return

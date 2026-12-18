@@ -309,6 +309,127 @@ section('管理后台 / 权限 / 用户管理')
   check('用户列表中不再出现被删用户', searchGone.data.total === 0)
 }
 
+section('管理后台 / 趋势 / 筛选与批量 / 回复管理 / 重置密码')
+{
+  const testUserC = `测试丙${stamp}`
+  const regC = await req('/api/auth/register', { method: 'POST', body: { username: testUserC, password: testPass } })
+  check('注册第三个测试用户成功', regC.status === 201 && regC.cookie.startsWith('xy_sid='))
+  const cookieC = regC.cookie
+  const idC = regC.data.user.id
+
+  // 未登录 / 普通用户越权
+  const noAuth1 = await req('/api/admin/replies')
+  const noAuth2 = await req('/api/admin/threads/batch', { method: 'POST', body: { ids: [1], action: 'pin' } })
+  const noAuth3 = await req('/api/admin/users/1/password', { method: 'POST', body: { password: 'whatever123' } })
+  check('未登录访问回复管理被拒绝 401', noAuth1.status === 401)
+  check('未登录调用批量操作被拒绝 401', noAuth2.status === 401)
+  check('未登录调用重置密码被拒绝 401', noAuth3.status === 401)
+  const noAdmin1 = await req('/api/admin/replies', { cookie: cookieC })
+  const noAdmin2 = await req('/api/admin/threads/batch', { method: 'POST', cookie: cookieC, body: { ids: [1], action: 'pin' } })
+  const noAdmin3 = await req('/api/admin/users/1/password', { method: 'POST', cookie: cookieC, body: { password: 'whatever123' } })
+  check('普通用户访问回复管理被拒绝 403', noAdmin1.status === 403)
+  check('普通用户批量操作被拒绝 403', noAdmin2.status === 403)
+  check('普通用户重置密码被拒绝 403', noAdmin3.status === 403)
+
+  // 概览：趋势与内容状态
+  const ov = await req('/api/admin/overview', { cookie: adminCookie })
+  const trend = ov.data.trend || []
+  check('概览返回 7 天趋势数组', ov.status === 200 && trend.length === 7 && trend.every((d) => /^\d{2}-\d{2}$/.test(d.date) && /^周[日一二三四五六]$/.test(d.weekday) && typeof d.threads === 'number' && typeof d.replies === 'number'))
+  check('趋势最后一天为今天', trend[6]?.isToday === true && trend[0]?.isToday === false)
+  check(
+    '概览包含内容状态统计（置顶 2 / 精华 4）',
+    ov.data.stats.pinnedThreads === 2 && ov.data.stats.essenceThreads === 4 && typeof ov.data.stats.lockedThreads === 'number' && typeof ov.data.stats.zeroReplyThreads === 'number',
+    JSON.stringify({ p: ov.data.stats.pinnedThreads, e: ov.data.stats.essenceThreads })
+  )
+
+  // 主题筛选与计数
+  const fEssence = await req('/api/admin/threads?filter=essence', { cookie: adminCookie })
+  check('主题筛选：精华 = 4 且全部为精华', fEssence.status === 200 && fEssence.data.total === 4 && fEssence.data.items.every((t) => t.is_essence))
+  const fPinned = await req('/api/admin/threads?filter=pinned', { cookie: adminCookie })
+  check('主题筛选：置顶 = 2 且全部为置顶', fPinned.data.total === 2 && fPinned.data.items.every((t) => t.is_pinned))
+  const fLocked = await req('/api/admin/threads?filter=locked', { cookie: adminCookie })
+  check('主题筛选：锁定 = 0 且返回空列表', fLocked.data.total === 0 && fLocked.data.items.length === 0)
+  const fZero = await req('/api/admin/threads?filter=zero', { cookie: adminCookie })
+  check('主题筛选：零回复数与概览一致', fZero.data.total === ov.data.stats.zeroReplyThreads && fZero.data.counts?.zero === ov.data.stats.zeroReplyThreads)
+  check(
+    '主题筛选计数完整（31 / 2 / 4 / 0）',
+    fEssence.data.counts?.all === 31 && fEssence.data.counts?.pinned === 2 && fEssence.data.counts?.essence === 4 && fEssence.data.counts?.locked === 0
+  )
+  const fCombo = await req('/api/admin/threads?filter=essence&q=Cloudflare', { cookie: adminCookie })
+  check('主题筛选与搜索组合生效', fCombo.data.total >= 1 && fCombo.data.items.every((t) => t.is_essence && /cloudflare/i.test(t.title)))
+
+  // 批量操作
+  const tA = await req('/api/threads', { method: 'POST', cookie: cookieC, body: { board: 'chat', title: '【冒烟测试】批量操作主题 A', content: '正文内容' } })
+  const tB = await req('/api/threads', { method: 'POST', cookie: cookieC, body: { board: 'chat', title: '【冒烟测试】批量操作主题 B', content: '正文内容' } })
+  check('创建两篇批量测试主题', tA.status === 201 && tB.status === 201)
+  const ids = [tA.data.id, tB.data.id]
+  const batchEmpty = await req('/api/admin/threads/batch', { method: 'POST', cookie: adminCookie, body: { ids: [], action: 'pin' } })
+  check('批量操作空选择被拒绝 400', batchEmpty.status === 400)
+  const batchBad = await req('/api/admin/threads/batch', { method: 'POST', cookie: adminCookie, body: { ids, action: 'explode' } })
+  check('批量操作未知动作被拒绝 400', batchBad.status === 400)
+
+  const bPin = await req('/api/admin/threads/batch', { method: 'POST', cookie: adminCookie, body: { ids, action: 'pin' } })
+  const afterPin = await req('/api/admin/threads?filter=pinned', { cookie: adminCookie })
+  check('批量置顶 2 篇生效', bPin.status === 200 && bPin.data.affected === 2 && ids.every((id) => afterPin.data.items.some((t) => t.id === id && t.is_pinned)))
+  const bUnpin = await req('/api/admin/threads/batch', { method: 'POST', cookie: adminCookie, body: { ids, action: 'unpin' } })
+  const afterUnpin = await req('/api/admin/threads?filter=pinned', { cookie: adminCookie })
+  check('批量取消置顶生效', bUnpin.data.affected === 2 && afterUnpin.data.total === 2 && !ids.some((id) => afterUnpin.data.items.some((t) => t.id === id)))
+  const bEssence = await req('/api/admin/threads/batch', { method: 'POST', cookie: adminCookie, body: { ids, action: 'essence' } })
+  const bLock = await req('/api/admin/threads/batch', { method: 'POST', cookie: adminCookie, body: { ids, action: 'lock' } })
+  const afterLock = await req('/api/admin/threads?filter=locked', { cookie: adminCookie })
+  check('批量加精 + 锁定生效', bEssence.data.affected === 2 && bLock.data.affected === 2 && afterLock.data.total === 2 && afterLock.data.items.every((t) => t.is_locked && t.is_essence))
+  const lockedReply = await req(`/api/threads/${ids[0]}/replies`, { method: 'POST', cookie: cookieC, body: { content: '锁定后不应能回复' } })
+  check('批量锁定后主题不可回复 403', lockedReply.status === 403)
+  const bDelete = await req('/api/admin/threads/batch', { method: 'POST', cookie: adminCookie, body: { ids, action: 'delete' } })
+  const goneA = await req(`/api/threads/${ids[0]}`)
+  const goneB = await req(`/api/threads/${ids[1]}`)
+  check('批量删除 2 篇主题并级联清理', bDelete.status === 200 && bDelete.data.affected === 2 && goneA.status === 404 && goneB.status === 404)
+
+  // 回复管理
+  const replies1 = await req('/api/admin/replies', { cookie: adminCookie })
+  check('回复列表：15 条 / 共 100 条', replies1.status === 200 && replies1.data.items?.length === 15 && replies1.data.total === 100 && replies1.data.pages === 7)
+  const r0 = replies1.data.items?.[0]
+  check('回复列表包含主题、作者与摘要字段', typeof r0?.thread?.id === 'number' && typeof r0?.thread?.title === 'string' && typeof r0?.author?.username === 'string' && typeof r0?.excerpt === 'string' && typeof r0?.floor === 'number')
+  const rSearch = await req('/api/admin/replies?q=' + encodeURIComponent('D1'), { cookie: adminCookie })
+  check('回复按关键词搜索', rSearch.status === 200 && rSearch.data.total >= 5 && rSearch.data.items.every((r) => /d1/i.test(r.excerpt) || /d1/i.test(r.thread.title) || /d1/i.test(r.author.username)))
+
+  const cReply = await req('/api/threads/3/replies', { method: 'POST', cookie: cookieC, body: { content: '【冒烟测试】待管理员删除的回复' } })
+  check('测试用户发表回复成功', cReply.status === 201)
+  const rAfterPost = await req('/api/admin/replies?q=' + encodeURIComponent('待管理员删除的回复'), { cookie: adminCookie })
+  check('后台回复搜索命中新回复', rAfterPost.data.total === 1 && rAfterPost.data.items[0].id === cReply.data.reply.id && rAfterPost.data.items[0].thread.id === 3)
+  const delReply = await req(`/api/replies/${cReply.data.reply.id}`, { method: 'DELETE', cookie: adminCookie })
+  const t3 = await req('/api/threads/3')
+  check('管理员在后台删除回复并重排楼层', delReply.status === 200 && t3.data.thread.replies_count === t3.data.replies.length && t3.data.replies.every((r, i) => r.floor === i + 1))
+
+  // 用户角色筛选
+  const uAdmins = await req('/api/admin/users?role=admin', { cookie: adminCookie })
+  check('用户筛选：管理员 1 位', uAdmins.status === 200 && uAdmins.data.total === 1 && uAdmins.data.items[0].role === 'admin')
+  const uNormal = await req('/api/admin/users?role=user', { cookie: adminCookie })
+  check('用户筛选：普通用户与计数一致', uNormal.data.total === uNormal.data.counts?.users && uNormal.data.items.every((u) => u.role === 'user') && uNormal.data.counts?.all === uAdmins.data.counts?.all)
+  const uAll = await req('/api/admin/users', { cookie: adminCookie })
+  check('用户计数 = 管理员 + 普通用户', uAll.data.counts?.all === uAll.data.counts?.admins + uAll.data.counts?.users && uAll.data.counts?.admins === 1)
+
+  // 重置密码
+  const badPwd = await req(`/api/admin/users/${idC}/password`, { method: 'POST', cookie: adminCookie, body: { password: '123' } })
+  check('重置密码过短被拒绝 400', badPwd.status === 400)
+  const pwd404 = await req('/api/admin/users/99999/password', { method: 'POST', cookie: adminCookie, body: { password: 'newpass888' } })
+  check('重置不存在用户的密码 404', pwd404.status === 404)
+  const reset = await req(`/api/admin/users/${idC}/password`, { method: 'POST', cookie: adminCookie, body: { password: 'newpass888' } })
+  check('管理员重置用户密码成功', reset.status === 200 && reset.data.ok === true)
+  const meCOld = await req('/api/auth/me', { cookie: cookieC })
+  check('重置密码后旧会话立即失效', meCOld.data.user === null)
+  const oldLogin = await req('/api/auth/login', { method: 'POST', body: { username: testUserC, password: testPass } })
+  check('重置后旧密码无法登录 401', oldLogin.status === 401)
+  const newLogin = await req('/api/auth/login', { method: 'POST', body: { username: testUserC, password: 'newpass888' } })
+  check('重置后新密码登录成功', newLogin.status === 200 && newLogin.data.user?.username === testUserC)
+
+  // 清理测试账号
+  const delC = await req(`/api/admin/users/${idC}`, { method: 'DELETE', cookie: adminCookie })
+  check('清理测试账号成功', delC.status === 200 && delC.data.ok === true)
+  const goneC = await req('/api/admin/users?q=' + encodeURIComponent(testUserC), { cookie: adminCookie })
+  check('测试账号已从用户列表移除', goneC.data.total === 0)
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`)
 if (fail) {
   console.log('失败项：')
