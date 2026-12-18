@@ -82,12 +82,18 @@ export async function createSession(env, userId, request) {
   return `${COOKIE_NAME}=${token}; ${cookieAttrs(request, SESSION_DAYS * 86400)}`
 }
 
+// 封禁状态：0 = 正常；-1 = 永久；正数 = 解封时间戳（秒）
+export function isBanActive(bannedUntil, now = Math.floor(Date.now() / 1000)) {
+  const v = Number(bannedUntil) || 0
+  return v !== 0 && (v < 0 || v > now)
+}
+
 export async function getSessionUser(env, request) {
   const token = getCookie(request, COOKIE_NAME)
   if (!token) return null
   const hash = await sha256Hex(token)
   const row = await env.DB.prepare(
-    `SELECT u.id, u.username, u.role, u.color, u.bio, u.created_at, s.expires_at
+    `SELECT u.id, u.username, u.role, u.color, u.bio, u.signature, u.banned_until, u.created_at, s.expires_at
      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`
   )
     .bind(hash)
@@ -97,7 +103,12 @@ export async function getSessionUser(env, request) {
     await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(hash).run()
     return null
   }
-  return { id: row.id, username: row.username, role: row.role, color: row.color, bio: row.bio, created_at: row.created_at }
+  // 被封禁的账号视为未登录：所有写操作都会要求重新登录，而登录接口会给出封禁原因
+  if (isBanActive(row.banned_until)) return null
+  return {
+    id: row.id, username: row.username, role: row.role, color: row.color, bio: row.bio,
+    signature: row.signature || '', created_at: row.created_at,
+  }
 }
 
 export async function destroySession(env, request) {

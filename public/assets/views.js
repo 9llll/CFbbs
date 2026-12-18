@@ -55,6 +55,7 @@ export function threadCard(t) {
       </div>
       <div class="t-foot">
         <span class="chip" style="--chip:${escapeHtml(t.board.color)}">${escapeHtml(t.board.name)}</span>
+        ${t.has_poll ? `<span class="t-flag t-flag-poll" title="包含投票">${icon('bar-chart', 11)}投票</span>` : ''}
         <span class="t-date">${fmtDate(t.created_at)}</span>
       </div>
     </div>
@@ -75,6 +76,7 @@ export function threadRow(t) {
           <span class="t-author-name">${escapeHtml(t.author.username)}</span>
         </span>
         <span class="chip" style="--chip:${escapeHtml(t.board.color)}">${escapeHtml(t.board.name)}</span>
+        ${t.has_poll ? `<span class="t-flag t-flag-poll" title="包含投票">${icon('bar-chart', 11)}投票</span>` : ''}
         <span class="t-date">${fmtDate(t.created_at)}</span>
         <span class="t-row-stats">
           <span title="回复数">${icon('message-circle', 13)}${compactNumber(t.replies_count)}</span>
@@ -341,6 +343,53 @@ export async function renderHome({ query }) {
 
 /* ================================ 主题详情 ================================ */
 
+const EMOJI_LIST = [
+  '😀', '😄', '😂', '🤣', '😊', '😎', '😍', '🥳', '🤔', '😅', '😭', '😤', '😴', '🙄', '😱', '🥺',
+  '👍', '👏', '🙏', '💪', '👌', '🎉', '🔥', '❤️', '💯', '✨', '⭐', '🚀', '☁️', '💡', '📌', '✅',
+  '❌', '⚠️', '🛠️', '📦', '🌟', '🍉', '☕', '🐟',
+]
+
+/* 投票卡片：单选点击即投，多选勾选后提交；结果条始终可见 */
+function pollHtml(t) {
+  const p = t.poll
+  if (!p) return ''
+  const me = state.user
+  const voted = p.my_votes.length > 0
+  const locked = t.is_locked
+  const optionsHtml = p.options
+    .map((o) => {
+      const pct = p.total_voters ? Math.round((o.votes / p.total_voters) * 100) : 0
+      const mine = p.my_votes.includes(o.id)
+      return `<button type="button" class="poll-option${mine ? ' mine' : ''}${mine && p.is_multi ? ' selected' : ''}${p.is_multi ? ' multi' : ''}${locked ? ' locked' : ''}" data-action="poll-option" data-id="${o.id}" aria-pressed="${mine}"${locked ? ' disabled' : ''}>
+        <span class="poll-mark">${mine ? icon('check', 12) : ''}</span>
+        <span class="poll-text">${escapeHtml(o.text)}</span>
+        <span class="poll-num">${o.votes} 票 · ${pct}%</span>
+        <span class="poll-bar" aria-hidden="true"><i style="width:${Math.min(100, pct)}%"></i></span>
+      </button>`
+    })
+    .join('')
+
+  let foot
+  if (locked) {
+    foot = `<span class="poll-state muted">${icon('lock', 13)}主题已锁定，投票已截止</span>`
+  } else if (!me) {
+    foot = `<span class="poll-state muted">${icon('info', 13)}登录后即可参与投票</span>`
+  } else if (p.is_multi) {
+    foot = `<span class="poll-state${voted ? ' done' : ''}">${icon(voted ? 'circle-check' : 'info', 13)}${voted ? '你已投票，可重新勾选后更新' : '可选择多个选项，然后点击提交'}</span><button class="btn btn-primary btn-sm" type="button" data-action="poll-submit">${icon('check', 13)}${voted ? '更新投票' : '提交投票'}</button>`
+  } else {
+    foot = `<span class="poll-state${voted ? ' done' : ''}">${icon(voted ? 'circle-check' : 'info', 13)}${voted ? '你已投票，点击其他选项可改投' : '点击一个选项即可投票'}</span>`
+  }
+
+  return `<div class="poll-card" id="poll-card" data-thread="${t.id}" data-multi="${p.is_multi ? 1 : 0}">
+    <div class="poll-head">
+      <span class="poll-title">${icon('bar-chart', 16)}投票</span>
+      <span class="poll-sub">${p.is_multi ? '多选' : '单选'} · 共 ${p.total_voters} 人参与${voted ? ' · 你已参与' : ''}</span>
+    </div>
+    <div class="poll-options">${optionsHtml}</div>
+    <div class="poll-foot">${foot}</div>
+  </div>`
+}
+
 function replyItem(r, me) {
   const canDelete = me && (me.username === r.author.username || me.role === 'admin')
   const u = `/u/${encodeURIComponent(r.author.username)}`
@@ -355,6 +404,7 @@ function replyItem(r, me) {
       </div>
       ${r.quote_username ? `<div class="reply-quote">${icon('reply', 12)}<span>回复</span><a href="/u/${encodeURIComponent(r.quote_username)}" data-link>@${escapeHtml(r.quote_username)}</a></div>` : ''}
       <div class="reply-text md-body md-compact">${renderMarkdown(r.content)}</div>
+      ${r.author.signature ? `<div class="reply-signature">${escapeHtml(r.author.signature)}</div>` : ''}
       <div class="reply-foot">
         <time class="reply-time" datetime="${new Date(r.created_at * 1000).toISOString()}" title="${fmtDateTime(r.created_at)}">${timeAgo(r.created_at)}</time>
         <div class="reply-actions">
@@ -385,16 +435,24 @@ function replyEditor(t, me) {
       </div>
     </div>`
   }
+  const emojiHtml = EMOJI_LIST.map(
+    (e) => `<button type="button" class="emoji-item" data-action="insert-emoji" data-emoji="${e}" aria-label="插入表情 ${e}">${e}</button>`
+  ).join('')
   return `<form class="reply-editor" id="reply-form" data-thread="${t.id}" novalidate>
     <div class="quote-bar" id="quote-bar" hidden>
       <span id="quote-text"></span>
       <button type="button" class="quote-cancel" data-action="cancel-quote" aria-label="取消引用">${icon('x', 14)}</button>
     </div>
     <div class="editor-identity">${avatarHtml(me, 26)}<span>以 <b>${escapeHtml(me.username)}</b> 的身份回复</span></div>
-    <textarea name="content" id="reply-content" rows="4" maxlength="10000" placeholder="写下你的回复… 支持 Markdown（**加粗**、行内代码、&gt; 引用、- 列表）" required></textarea>
+    ${t.has_hidden && t.hidden_locked ? `<div class="editor-unlock-tip">${icon('lock', 13)}<span>本帖包含回复可见内容，发表回复后即可解锁查看。</span></div>` : ''}
+    <textarea name="content" id="reply-content" rows="4" maxlength="10000" placeholder="写下你的回复… 支持 Markdown、@提及 与表情" required></textarea>
+    <div class="emoji-panel" id="emoji-panel" hidden aria-label="选择表情">${emojiHtml}</div>
     <div class="editor-foot">
       <span class="editor-hint">${icon('info', 13)} Ctrl + Enter 快速发送</span>
-      <button class="btn btn-primary btn-sm" type="submit" id="reply-submit">${icon('message-circle', 14)}发表回复</button>
+      <div class="editor-foot-actions">
+        <button class="emoji-toggle" type="button" data-action="toggle-emoji" aria-expanded="false" aria-controls="emoji-panel">${icon('smile', 14)}<span>表情</span></button>
+        <button class="btn btn-primary btn-sm" type="submit" id="reply-submit">${icon('message-circle', 14)}发表回复</button>
+      </div>
     </div>
   </form>`
 }
@@ -445,14 +503,21 @@ export async function renderThread({ id }) {
 
     <div class="md-body article-body">${renderMarkdown(t.content)}</div>
 
+    ${pollHtml(t)}
+
     ${t.tags.length ? `<div class="article-tags">
       <span class="article-tags-label">${icon('tag', 13)}标签</span>
       ${t.tags.map((tag) => `<a class="tag-pill" href="/?tag=${encodeURIComponent(tag)}" data-link>${escapeHtml(tag)}</a>`).join('')}
     </div>` : ''}
 
+    ${t.author.signature ? `<div class="article-signature"><span class="signature-label">签名</span><span>${escapeHtml(t.author.signature)}</span></div>` : ''}
+
     <div class="article-actions">
       <button class="like-btn${t.liked ? ' active' : ''}" type="button" data-action="like-thread" data-id="${t.id}" aria-pressed="${t.liked}">
         ${icon('thumbs-up', 16)}<span>点赞</span><b class="like-count">${t.likes}</b>
+      </button>
+      <button class="ghost-btn fav-btn${t.favorited ? ' active' : ''}" type="button" data-action="toggle-favorite" data-id="${t.id}" aria-pressed="${t.favorited}">
+        ${icon('bookmark', 15)}<span class="fav-label">${t.favorited ? '已收藏' : '收藏'}</span>${t.favorites_count > 0 ? `<b class="fav-count">${t.favorites_count}</b>` : ''}
       </button>
       <button class="ghost-btn" type="button" data-action="focus-reply">${icon('message-circle', 15)}回复</button>
       <button class="ghost-btn" type="button" data-action="copy-link">${icon('link', 15)}复制链接</button>
@@ -535,14 +600,35 @@ export function renderCompose({ query }) {
       <div class="field">
         <div class="field-head">
           <span class="field-label">正文</span>
-          <div class="editor-tabs" role="tablist">
-            <button type="button" class="editor-tab active" data-editor-tab="write">编辑</button>
-            <button type="button" class="editor-tab" data-editor-tab="preview">预览</button>
+          <div class="editor-tools">
+            <button type="button" class="editor-tool-btn" data-action="insert-hide" title="把选中的文字设为「回复后可见」">${icon('lock', 13)}<span>回复可见</span></button>
+            <div class="editor-tabs" role="tablist">
+              <button type="button" class="editor-tab active" data-editor-tab="write">编辑</button>
+              <button type="button" class="editor-tab" data-editor-tab="preview">预览</button>
+            </div>
           </div>
         </div>
-        <textarea name="content" id="compose-content" rows="13" maxlength="20000" placeholder="支持 Markdown：**加粗**、*斜体*、行内代码、代码块、&gt; 引用、- 列表、[链接](https://...)" required></textarea>
+        <textarea name="content" id="compose-content" rows="13" maxlength="20000" placeholder="支持 Markdown：**加粗**、*斜体*、行内代码、代码块、&gt; 引用、- 列表、[链接](https://...)、@提及。用 [hide]内容[/hide] 可设置回复后可见" required></textarea>
+        <p class="editor-tip">${icon('info', 12)}<span>小提示：先选中文字再点「回复可见」，或用 <code>[hide]内容[/hide]</code> 包裹需要回复才能看到的内容。</span></p>
         <div class="md-body compose-preview" id="compose-preview" hidden></div>
       </div>
+      <details class="advanced" id="poll-builder">
+        <summary>${icon('bar-chart', 14)}高级选项：添加投票</summary>
+        <div class="poll-builder">
+          <label class="poll-switch"><input type="checkbox" id="poll-enable"><span class="poll-switch-ui"></span><span>为这篇主题添加投票</span></label>
+          <div class="poll-builder-fields" id="poll-fields" hidden>
+            <label class="poll-switch poll-switch-sm"><input type="checkbox" id="poll-multi"><span class="poll-switch-ui"></span><span>允许多选（不勾选为单选）</span></label>
+            <div class="poll-options-edit" id="poll-options-edit">
+              <div class="poll-opt-row"><input class="text-input poll-opt-input" type="text" maxlength="40" placeholder="选项 1" autocomplete="off"><button type="button" class="icon-act danger" data-action="poll-remove-option" aria-label="删除该选项" title="删除该选项">${icon('x', 14)}</button></div>
+              <div class="poll-opt-row"><input class="text-input poll-opt-input" type="text" maxlength="40" placeholder="选项 2" autocomplete="off"><button type="button" class="icon-act danger" data-action="poll-remove-option" aria-label="删除该选项" title="删除该选项">${icon('x', 14)}</button></div>
+            </div>
+            <div class="poll-builder-foot">
+              <button type="button" class="btn btn-soft btn-sm" data-action="poll-add-option">${icon('plus', 13)}添加选项</button>
+              <span class="poll-builder-hint">2–8 个选项，每个最多 40 字，发布后不可修改</span>
+            </div>
+          </div>
+        </div>
+      </details>
       <details class="advanced">
         <summary>${icon('chevron-right', 14)}高级选项：自定义封面图</summary>
         <label class="field">
@@ -658,11 +744,19 @@ export async function renderSearch({ query }) {
 export async function renderUser({ username }) {
   const data = await api(`/users/${encodeURIComponent(username)}`)
   const u = data.user
-  const stats = u.stats || { threads: 0, replies: 0, likes: 0 }
+  const stats = u.stats || { threads: 0, replies: 0, likes: 0, followers: 0, following: 0 }
   const color = u.color || '#3b82f6'
   const c1 = mixHex(color, '#ffffff', 0.1)
   const c2 = mixHex(color, '#38bdf8', 0.55)
   const isMe = state.user && state.user.username === u.username
+
+  const followBtn = isMe
+    ? ''
+    : `<button class="btn btn-sm follow-btn${u.following ? ' active' : ''}" type="button" data-action="toggle-follow" data-username="${escapeHtml(u.username)}" data-following="${u.following ? 1 : 0}" aria-pressed="${u.following}">${icon(u.following ? 'user-check' : 'user-plus', 14)}<span class="follow-label">${u.following ? '已关注' : '关注'}</span></button>`
+
+  const banBanner = u.banned
+    ? `<div class="ban-banner">${icon('ban', 18)}<div class="ban-banner-text"><b>该用户已被封禁</b><p>${u.banned_until < 0 ? '永久封禁' : `封禁至 ${fmtDateTime(u.banned_until)}`}${u.ban_reason ? ` · 原因：${escapeHtml(u.ban_reason)}` : ''}</p></div></div>`
+    : ''
 
   const threadsHtml = data.threads.length
     ? threadCollection(data.threads)
@@ -688,17 +782,23 @@ export async function renderUser({ username }) {
         <div class="user-name-row">
           <h1>${escapeHtml(u.username)}</h1>
           ${roleBadge(u.role)}
+          ${u.banned ? `<span class="role-badge role-banned">已封禁</span>` : ''}
           ${isMe ? '<span class="me-badge">这是你</span>' : ''}
+          ${followBtn}
           <span class="user-joined">${icon('clock', 12)}${fmtDate(u.created_at)} 加入</span>
         </div>
         <p class="user-bio">${escapeHtml(u.bio || '这个人很懒，还没有写简介。')}</p>
+        ${u.signature ? `<p class="user-signature">${icon('pen-line', 12)}<span>${escapeHtml(u.signature)}</span></p>` : ''}
         <div class="user-stats">
           <span><b>${stats.threads}</b>主题</span>
           <span><b>${stats.replies}</b>回复</span>
           <span><b>${compactNumber(stats.likes)}</b>获赞</span>
+          <span><b class="js-follower-count">${stats.followers ?? 0}</b>粉丝</span>
+          <span><b>${stats.following ?? 0}</b>关注</span>
         </div>
       </div>
     </div>
+    ${banBanner}
   </section>
 
   <section class="card user-section">
@@ -721,6 +821,74 @@ export async function renderUser({ username }) {
   </section>`
 
   return { title: `${u.username} 的主页 - 羡鱼社区`, html, rail: { kind: 'home' } }
+}
+
+/* ================================ 我的收藏 / 个人设置 ================================ */
+
+export async function renderFavorites({ query }) {
+  const page = parseInt(query.get('page') || '1', 10) || 1
+  const data = await api('/me/favorites?page=' + page)
+  const grid = data.items.length
+    ? threadCollection(data.items)
+    : emptyState(
+        'bookmark',
+        '还没有收藏的主题',
+        '在主题页点击「收藏」，就能把想回来看的内容收进这里。',
+        `<a class="btn btn-primary btn-sm" href="/" data-link>${icon('home', 14)}去逛逛</a>`
+      )
+  const html = `<section class="card feed">
+    <div class="card-head">
+      <span class="head-icon">${icon('bookmark', 16)}</span>
+      <h1 class="head-title">我的收藏</h1>
+      <span class="head-meta">共 ${data.total} 篇 · 第 ${data.page}/${data.pages} 页</span>
+      ${data.total ? viewSwitchHtml() : ''}
+    </div>
+    ${grid}
+    ${pager(data.page, data.pages, (p) => buildQuery('/favorites', { page: p > 1 ? p : '' }))}
+  </section>`
+  return { title: '我的收藏 - 羡鱼社区', html, rail: { kind: 'home' } }
+}
+
+export function renderSettings() {
+  const me = state.user
+  const u = `/u/${encodeURIComponent(me.username)}`
+  const html = `<section class="card settings-card">
+    <div class="card-head">
+      <span class="head-icon">${icon('settings', 16)}</span>
+      <h1 class="head-title">个人设置</h1>
+      <span class="head-meta">资料会展示在你的主页、主题与回复中</span>
+    </div>
+    <div class="settings-profile">
+      ${avatarHtml(me, 46)}
+      <div class="settings-profile-text">
+        <b>${escapeHtml(me.username)}</b>
+        <span>${roleBadge(me.role)}${me.role === 'admin' ? '管理员' : '社区成员'} · ${fmtDate(me.created_at)} 加入</span>
+      </div>
+      <a class="btn btn-soft btn-sm" href="${u}" data-link>${icon('user', 14)}查看主页</a>
+    </div>
+    <form class="settings-form" id="settings-form" novalidate>
+      <label class="field">
+        <span class="field-label">个人简介 <em>最多 120 字，显示在个人主页</em></span>
+        <div class="textarea-counter">
+          <textarea name="bio" id="settings-bio" rows="3" maxlength="120" placeholder="介绍一下你自己…">${escapeHtml(me.bio || '')}</textarea>
+          <span class="counter" id="bio-count">${(me.bio || '').length}/120</span>
+        </div>
+      </label>
+      <label class="field">
+        <span class="field-label">签名档 <em>最多 80 字，显示在你发布的主题与每条回复下方</em></span>
+        <div class="input-counter">
+          <input name="signature" id="settings-signature" type="text" maxlength="80" value="${escapeHtml(me.signature || '')}" placeholder="例如：但行好事，莫问前程。" autocomplete="off">
+          <span class="counter" id="signature-count">${(me.signature || '').length}/80</span>
+        </div>
+      </label>
+      <p class="form-error" id="settings-error" role="alert" hidden></p>
+      <div class="compose-actions">
+        <a class="btn btn-soft" href="${u}" data-link>取消</a>
+        <button class="btn btn-primary" type="submit" id="settings-submit">${icon('check', 15)}保存设置</button>
+      </div>
+    </form>
+  </section>`
+  return { title: '个人设置 - 羡鱼社区', html, rail: { kind: 'home' } }
 }
 
 /* ================================ 管理后台 ================================ */
@@ -925,6 +1093,7 @@ async function renderAdminOverview() {
     { label: '精华主题', value: s.essenceThreads, icon: 'sparkles', color: '#f59e0b', href: '/admin?tab=threads&filter=essence' },
     { label: '锁定主题', value: s.lockedThreads, icon: 'lock', color: '#ef4444', href: '/admin?tab=threads&filter=locked' },
     { label: '零回复主题', value: s.zeroReplyThreads, icon: 'message-circle', color: '#10b981', href: '/admin?tab=threads&filter=zero' },
+    { label: '封禁用户', value: s.bannedUsers, icon: 'ban', color: '#f43f5e', href: '/admin?tab=users&filter=banned' },
   ]
   const statusHtml = `<div class="adm-status-grid">${statusItems
     .map(
@@ -1163,36 +1332,47 @@ async function renderAdminReplies(query) {
 
 async function renderAdminUsers(query) {
   const q = (query.get('q') || '').trim().slice(0, 24)
+  const filterRaw = query.get('filter') || ''
+  const filter = filterRaw === 'banned' ? 'banned' : ''
   const roleRaw = query.get('role') || ''
-  const role = ['admin', 'user'].includes(roleRaw) ? roleRaw : ''
+  const role = !filter && ['admin', 'user'].includes(roleRaw) ? roleRaw : ''
   const page = parseInt(query.get('page') || '1', 10) || 1
   const qs = new URLSearchParams({ page: String(page) })
   if (q) qs.set('q', q)
   if (role) qs.set('role', role)
+  if (filter) qs.set('filter', filter)
   const data = await api('/admin/users?' + qs.toString())
   const me = state.user
   const counts = data.counts || {}
 
   const filterDefs = [
-    { key: '', label: '全部', icon: 'users', count: counts.all },
-    { key: 'admin', label: '管理员', icon: 'shield', count: counts.admins },
-    { key: 'user', label: '普通用户', icon: 'user', count: counts.users },
+    { key: 'all', label: '全部', icon: 'users', count: counts.all, role: '', filter: '' },
+    { key: 'admin', label: '管理员', icon: 'shield', count: counts.admins, role: 'admin', filter: '' },
+    { key: 'user', label: '普通用户', icon: 'user', count: counts.users, role: 'user', filter: '' },
+    { key: 'banned', label: '已封禁', icon: 'ban', count: counts.banned, role: '', filter: 'banned' },
   ]
+  const activeKey = filter === 'banned' ? 'banned' : role === 'admin' ? 'admin' : role === 'user' ? 'user' : 'all'
   const filterTabs = filterDefs
     .map(
-      (f) => `<a class="adm-filter${f.key === role ? ' active' : ''}" href="${buildQuery('/admin', { tab: 'users', role: f.key, q })}" data-link${f.key === role ? ' aria-current="true"' : ''}>${icon(f.icon, 13)}<span>${f.label}</span><b>${compactNumber(f.count ?? 0)}</b></a>`
+      (f) => `<a class="adm-filter${f.key === activeKey ? ' active' : ''}" href="${buildQuery('/admin', { tab: 'users', role: f.role, filter: f.filter, q })}" data-link${f.key === activeKey ? ' aria-current="true"' : ''}>${icon(f.icon, 13)}<span>${f.label}</span><b>${compactNumber(f.count ?? 0)}</b></a>`
     )
     .join('')
-  const roleLabel = (filterDefs.find((f) => f.key === role) || filterDefs[0]).label
+  const filterLabel = (filterDefs.find((f) => f.key === activeKey) || filterDefs[0]).label
 
   const rows = data.items
     .map((u) => {
       const isSelf = me && me.id === u.id
       const roleNext = u.role === 'admin' ? 'user' : 'admin'
+      const banUntil = u.banned_until < 0 ? '永久封禁' : `封禁至 ${fmtDateTime(u.banned_until)}`
       const actions = isSelf
         ? '<span class="adm-self-tag">当前登录账号</span>'
         : `<button class="mini-btn" type="button" data-action="admin-role" data-id="${u.id}" data-role="${roleNext}" data-name="${escapeHtml(u.username)}">${icon(roleNext === 'admin' ? 'shield' : 'user', 13)}<span>${roleNext === 'admin' ? '设为管理员' : '取消管理员'}</span></button>
            <button class="mini-btn" type="button" data-action="admin-reset-password" data-id="${u.id}" data-name="${escapeHtml(u.username)}">${icon('key', 13)}<span>重置密码</span></button>
+           ${u.role === 'admin'
+             ? ''
+             : u.banned
+               ? `<button class="mini-btn" type="button" data-action="admin-unban" data-id="${u.id}" data-name="${escapeHtml(u.username)}">${icon('circle-check', 13)}<span>解除封禁</span></button>`
+               : `<button class="mini-btn danger" type="button" data-action="admin-ban" data-id="${u.id}" data-name="${escapeHtml(u.username)}">${icon('ban', 13)}<span>封禁</span></button>`}
            <button class="mini-btn danger" type="button" data-action="admin-delete-user" data-id="${u.id}" data-name="${escapeHtml(u.username)}" data-threads="${u.threads}" data-replies="${u.replies}">${icon('trash', 13)}<span>删除</span></button>`
       return `<tr>
         <td>
@@ -1202,8 +1382,10 @@ async function renderAdminUsers(query) {
               <div class="adm-user-line">
                 <a class="adm-user-name" href="/u/${encodeURIComponent(u.username)}" data-link>${escapeHtml(u.username)}</a>
                 ${u.role === 'admin' ? '<span class="role-badge role-admin">管理员</span>' : '<span class="role-badge role-user">普通用户</span>'}
+                ${u.banned ? '<span class="role-badge role-banned">已封禁</span>' : ''}
               </div>
               <span class="adm-user-bio">${escapeHtml(u.bio || '还没有填写简介')}</span>
+              ${u.banned ? `<span class="adm-user-bio adm-ban-note">${icon('ban', 11)}<span>${banUntil}${u.ban_reason ? ` · ${escapeHtml(u.ban_reason)}` : ''}</span></span>` : ''}
             </div>
           </div>
         </td>
@@ -1219,29 +1401,30 @@ async function renderAdminUsers(query) {
   const tableHtml = data.items.length
     ? `<div class="adm-table-wrap">
         <table class="adm-table adm-table-users">
-          <colgroup><col><col style="width:12.4rem"><col style="width:16.6rem"></colgroup>
+          <colgroup><col><col style="width:11.6rem"><col style="width:21.5rem"></colgroup>
           <thead><tr><th>用户</th><th>内容与活跃</th><th>操作</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>`
-    : emptyState('users', '没有匹配的用户', q ? `没有找到用户名包含「${q}」的用户。` : role ? '当前角色筛选下没有用户。' : '还没有注册用户。')
+    : emptyState('users', '没有匹配的用户', q ? `没有找到用户名包含「${q}」的用户。` : filter === 'banned' ? '当前没有被封禁的用户。' : role ? '当前角色筛选下没有用户。' : '还没有注册用户。')
 
   const head = {
     title: '用户管理',
-    sub: `共 ${data.total} 位用户 · ${role === '' ? '全部角色' : roleLabel}${q ? ` · 搜索「${escapeHtml(q)}」` : ''} · 第 ${data.page}/${data.pages} 页`,
+    sub: `共 ${data.total} 位用户 · ${filterLabel}${q ? ` · 搜索「${escapeHtml(q)}」` : ''} · 第 ${data.page}/${data.pages} 页`,
   }
 
   const body = `<section class="card feed">
     <form class="adm-toolbar" id="admin-user-search" novalidate>
       <label class="adm-search">${icon('search', 15)}<input name="q" type="search" value="${escapeHtml(q)}" maxlength="24" placeholder="按用户名搜索…" autocomplete="off"></label>
       <button class="btn btn-soft btn-sm" type="submit">${icon('search', 14)}搜索</button>
-      ${q ? `<a class="btn btn-soft btn-sm" href="${buildQuery('/admin', { tab: 'users', role })}" data-link>清除搜索</a>` : ''}
+      ${q ? `<a class="btn btn-soft btn-sm" href="${buildQuery('/admin', { tab: 'users', role, filter })}" data-link>清除搜索</a>` : ''}
       <input type="hidden" name="role" value="${escapeHtml(role)}">
-      <span class="adm-toolbar-note">重置密码会立即清空该用户的全部登录会话</span>
+      <input type="hidden" name="filter" value="${escapeHtml(filter)}">
+      <span class="adm-toolbar-note">封禁会立即清空该用户的登录会话；重置密码同样会使其重新登录</span>
     </form>
-    <div class="adm-filters" role="tablist" aria-label="按角色筛选用户">${filterTabs}</div>
+    <div class="adm-filters" role="tablist" aria-label="按角色或状态筛选用户">${filterTabs}</div>
     ${tableHtml}
-    ${pager(data.page, data.pages, (p) => buildQuery('/admin', { tab: 'users', role, q, page: p > 1 ? p : '' }))}
+    ${pager(data.page, data.pages, (p) => buildQuery('/admin', { tab: 'users', role, filter, q, page: p > 1 ? p : '' }))}
   </section>`
 
   return { head, body }

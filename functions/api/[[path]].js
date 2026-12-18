@@ -1,7 +1,7 @@
 // 羡鱼社区 API —— Cloudflare Pages Functions 单入口路由
 // 路由：/api/* 全部由此文件处理
 import { json, fail, readBody, isSameOrigin } from '../_lib/http.js'
-import { hashPassword, verifyPassword, createSession, getSessionUser, destroySession } from '../_lib/auth.js'
+import { hashPassword, verifyPassword, createSession, getSessionUser, destroySession, isBanActive } from '../_lib/auth.js'
 import {
   USERNAME_RE, pickColor, cleanText, cleanLine, normalizeTags, pageParam, isValidHttpUrl,
   rowToListItem, THREAD_LIST_SELECT,
@@ -29,7 +29,62 @@ function safeDecode(s) {
 }
 
 function publicUser(u) {
-  return { id: u.id, username: u.username, role: u.role, color: u.color, bio: u.bio, created_at: u.created_at }
+  return {
+    id: u.id, username: u.username, role: u.role, color: u.color, bio: u.bio,
+    signature: u.signature || '', created_at: u.created_at,
+  }
+}
+
+// 回复可见内容：[hide]...[/hide]（也兼容 [hide=0] 之类带参数的写法）
+const HIDE_RE = /\[hide(?:=[^\]]*)?\]([\s\S]*?)\[\/hide\]/gi
+const HIDE_TEST_RE = /\[hide(?:=[^\]]*)?\][\s\S]*?\[\/hide\]/i
+const HIDE_LOCKED_MARK = '[[HIDE_LOCKED]]'
+
+function contentMeta(content, unlocked) {
+  const src = String(content || '')
+  if (!HIDE_TEST_RE.test(src)) return { content: src, has_hidden: false, hidden_locked: false }
+  if (unlocked) return { content: src, has_hidden: true, hidden_locked: false }
+  return { content: src.replace(HIDE_RE, `\n\n${HIDE_LOCKED_MARK}\n\n`), has_hidden: true, hidden_locked: true }
+}
+
+function pad2(n) {
+  return n < 10 ? '0' + n : '' + n
+}
+
+// 把时间戳格式化为北京时间字符串
+function fmtCST(ts) {
+  const d = new Date((ts + 8 * 3600) * 1000)
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`
+}
+
+function banText(bannedUntil, reason) {
+  const until = Number(bannedUntil) < 0 ? '永久封禁' : `封禁至 ${fmtCST(Number(bannedUntil))}`
+  const why = reason ? `：${reason}` : ''
+  return `账号已被${until}${why}`
+}
+
+function buildPoll(isMulti, rows, myVotes, voters) {
+  const options = rows.map((r) => ({ id: r.id, text: r.text, votes: r.votes }))
+  const totalVotes = options.reduce((a, o) => a + o.votes, 0)
+  return { is_multi: !!isMulti, total_voters: voters, total_votes: totalVotes, my_votes: myVotes, options }
+}
+
+async function getPoll(env, threadId, viewerId) {
+  const pollRow = await env.DB.prepare('SELECT is_multi FROM polls WHERE thread_id = ?').bind(threadId).first()
+  if (!pollRow) return null
+  const [optRes, myRes, votersRow] = await Promise.all([
+    env.DB.prepare(
+      `SELECT o.id, o.text, (SELECT COUNT(*) FROM poll_votes v WHERE v.option_id = o.id) AS votes
+       FROM poll_options o WHERE o.thread_id = ? ORDER BY o.sort ASC, o.id ASC`
+    )
+      .bind(threadId)
+      .all(),
+    viewerId
+      ? env.DB.prepare('SELECT option_id FROM poll_votes WHERE thread_id = ? AND user_id = ?').bind(threadId, viewerId).all()
+      : Promise.resolve({ results: [] }),
+    env.DB.prepare('SELECT COUNT(DISTINCT user_id) AS c FROM poll_votes WHERE thread_id = ?').bind(threadId).first(),
+  ])
+  return buildPoll(pollRow.is_multi, optRes.results || [], (myRes.results || []).map((r) => r.option_id), votersRow?.c ?? 0)
 }
 
 /* ------------------------------- 元信息 ------------------------------- */
@@ -144,7 +199,8 @@ async function handleGetThread(env, request, id) {
             t.views, t.likes, t.replies_count, t.created_at, t.last_reply_at, t.user_id,
             b.name AS board_name, b.slug AS board_slug, b.color AS board_color, b.icon AS board_icon, b.description AS board_description,
             s.name AS section_name, s.slug AS section_slug, s.color AS section_color,
-            u.username AS author_username, u.color AS author_color, u.role AS author_role, u.bio AS author_bio
+            u.username AS author_username, u.color AS author_color, u.role AS author_role, u.bio AS author_bio,
+            u.signature AS author_signature
      FROM threads t
      JOIN boards b ON b.id = t.board_id
      JOIN sections s ON s.id = b.section_id
@@ -156,7 +212,9 @@ async function handleGetThread(env, request, id) {
   await env.DB.prepare('UPDATE threads SET views = views + 1 WHERE id = ?').bind(id).run()
 
   const viewerId = user ? user.id : 0
-  const [liked, authorStatsRow] = await Promise.all([
+  const isAdmin = !!user && user.role === 'admin'
+  const isAuthor = !!user && user.id === row.user_id
+  const [liked, authorStatsRow, repliedRow, favRow, favCountRow, poll] = await Promise.all([
     user
       ? env.DB.prepare("SELECT 1 AS x FROM likes WHERE user_id = ? AND target_type = 'thread' AND target_id = ?").bind(user.id, id).first()
       : Promise.resolve(null),
@@ -167,7 +225,19 @@ async function handleGetThread(env, request, id) {
     )
       .bind(row.user_id, row.user_id, row.user_id, row.user_id)
       .first(),
+    // “回复可见”的解锁条件：本人、管理员，或回复过该主题的用户
+    user
+      ? env.DB.prepare('SELECT 1 AS x FROM replies WHERE thread_id = ? AND user_id = ? LIMIT 1').bind(id, user.id).first()
+      : Promise.resolve(null),
+    user
+      ? env.DB.prepare('SELECT 1 AS x FROM favorites WHERE user_id = ? AND thread_id = ?').bind(user.id, id).first()
+      : Promise.resolve(null),
+    env.DB.prepare('SELECT COUNT(*) AS c FROM favorites WHERE thread_id = ?').bind(id).first(),
+    getPoll(env, id, viewerId),
   ])
+  // 管理员不回复也应能看到隐藏内容
+  const unlocked = isAuthor || isAdmin || !!repliedRow
+  const cm = contentMeta(row.content, unlocked)
   const authorStats = {
     threads: authorStatsRow?.threads ?? 0,
     replies: authorStatsRow?.replies ?? 0,
@@ -176,7 +246,7 @@ async function handleGetThread(env, request, id) {
 
   const repliesRes = await env.DB.prepare(
     `SELECT r.id, r.floor, r.content, r.quote_username, r.likes, r.created_at, r.user_id,
-            u.username, u.color, u.role,
+            u.username, u.color, u.role, u.signature,
             EXISTS(SELECT 1 FROM likes l WHERE l.user_id = ? AND l.target_type = 'reply' AND l.target_id = r.id) AS liked
      FROM replies r JOIN users u ON u.id = r.user_id
      WHERE r.thread_id = ? ORDER BY r.floor ASC`
@@ -193,7 +263,9 @@ async function handleGetThread(env, request, id) {
     thread: {
       id: row.id,
       title: row.title,
-      content: row.content,
+      content: cm.content,
+      has_hidden: cm.has_hidden,
+      hidden_locked: cm.hidden_locked,
       cover: row.cover || null,
       tags: Array.isArray(tags) ? tags : [],
       is_pinned: !!row.is_pinned,
@@ -204,12 +276,18 @@ async function handleGetThread(env, request, id) {
       replies_count: row.replies_count,
       created_at: row.created_at,
       last_reply_at: row.last_reply_at || row.created_at,
+      favorited: !!favRow,
+      favorites_count: favCountRow?.c ?? 0,
+      poll,
       board: {
         name: row.board_name, slug: row.board_slug, color: row.board_color, icon: row.board_icon,
         description: row.board_description || '',
         section: { name: row.section_name, slug: row.section_slug, color: row.section_color },
       },
-      author: { username: row.author_username, color: row.author_color, role: row.author_role, bio: row.author_bio || '', stats: authorStats },
+      author: {
+        username: row.author_username, color: row.author_color, role: row.author_role, bio: row.author_bio || '',
+        signature: row.author_signature || '', stats: authorStats,
+      },
       liked: !!liked,
     },
     replies: (repliesRes.results || []).map((r) => ({
@@ -221,7 +299,7 @@ async function handleGetThread(env, request, id) {
       created_at: r.created_at,
       liked: !!r.liked,
       is_op: r.username === row.author_username,
-      author: { username: r.username, color: r.color, role: r.role },
+      author: { username: r.username, color: r.color, role: r.role, signature: r.signature || '' },
     })),
   })
 }
@@ -246,6 +324,19 @@ async function handleCreateThread(env, request, user) {
   if (title.length < 4) return fail('标题至少需要 4 个字')
   if (content.length < 2) return fail('正文内容不能为空')
 
+  // 投票（可选）：{ multi: boolean, options: string[] }
+  let pollInput = null
+  if (body.poll && typeof body.poll === 'object') {
+    const rawOpts = Array.isArray(body.poll.options) ? body.poll.options : []
+    const opts = rawOpts.map((o) => cleanLine(typeof o === 'string' ? o : '', 40)).filter(Boolean)
+    if (opts.length || body.poll.multi) {
+      if (opts.length < 2) return fail('投票至少需要 2 个有效选项')
+      if (opts.length > 8) return fail('投票最多支持 8 个选项')
+      if (new Set(opts).size !== opts.length) return fail('投票选项不能重复')
+      pollInput = { is_multi: body.poll.multi ? 1 : 0, options: opts }
+    }
+  }
+
   const board = await env.DB.prepare('SELECT id FROM boards WHERE slug = ?').bind(boardSlug).first()
   if (!board) return fail('所选版块不存在')
 
@@ -257,9 +348,17 @@ async function handleCreateThread(env, request, user) {
     .run()
   const id = res.meta.last_row_id
 
-  if (tags.length) {
-    await env.DB.batch(tags.map((t) => env.DB.prepare('INSERT OR IGNORE INTO thread_tags (thread_id, tag) VALUES (?, ?)').bind(id, t)))
+  const followUps = []
+  if (pollInput) {
+    followUps.push(env.DB.prepare('INSERT INTO polls (thread_id, is_multi, created_at) VALUES (?, ?, ?)').bind(id, pollInput.is_multi, now))
+    pollInput.options.forEach((text, i) => {
+      followUps.push(env.DB.prepare('INSERT INTO poll_options (thread_id, text, sort) VALUES (?, ?, ?)').bind(id, text, i + 1))
+    })
   }
+  for (const t of tags) {
+    followUps.push(env.DB.prepare('INSERT OR IGNORE INTO thread_tags (thread_id, tag) VALUES (?, ?)').bind(id, t))
+  }
+  if (followUps.length) await env.DB.batch(followUps)
   return json({ ok: true, id }, 201)
 }
 
@@ -287,6 +386,10 @@ async function handleDeleteThread(env, id, user) {
   if (row.user_id !== user.id && user.role !== 'admin') return fail('你无权删除这篇主题', 403)
   await env.DB.batch([
     env.DB.prepare("DELETE FROM likes WHERE (target_type = 'thread' AND target_id = ?) OR (target_type = 'reply' AND target_id IN (SELECT id FROM replies WHERE thread_id = ?))").bind(id, id),
+    env.DB.prepare('DELETE FROM favorites WHERE thread_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM poll_votes WHERE thread_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM poll_options WHERE thread_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM polls WHERE thread_id = ?').bind(id),
     env.DB.prepare('DELETE FROM thread_tags WHERE thread_id = ?').bind(id),
     env.DB.prepare('DELETE FROM replies WHERE thread_id = ?').bind(id),
     env.DB.prepare('DELETE FROM threads WHERE id = ?').bind(id),
@@ -299,6 +402,7 @@ async function handleDeleteThread(env, id, user) {
 async function handleAdminOverview(env) {
   const today = startOfTodayCST()
   const weekStart = today - 6 * 86400
+  const now = Math.floor(Date.now() / 1000)
   const [statsRow, recentThreadsRes, recentUsersRes, recentRepliesRes, threadTrendRes, replyTrendRes] = await Promise.all([
     env.DB.prepare(
       `SELECT (SELECT COUNT(*) FROM threads) AS threads,
@@ -312,9 +416,10 @@ async function handleAdminOverview(env) {
               (SELECT COUNT(*) FROM threads WHERE is_pinned = 1) AS pinned_threads,
               (SELECT COUNT(*) FROM threads WHERE is_essence = 1) AS essence_threads,
               (SELECT COUNT(*) FROM threads WHERE is_locked = 1) AS locked_threads,
-              (SELECT COUNT(*) FROM threads WHERE replies_count = 0) AS zero_reply_threads`
+              (SELECT COUNT(*) FROM threads WHERE replies_count = 0) AS zero_reply_threads,
+              (SELECT COUNT(*) FROM users WHERE banned_until < 0 OR banned_until > ?) AS banned_users`
     )
-      .bind(today, today, today)
+      .bind(today, today, today, now)
       .first(),
     env.DB.prepare(
       `SELECT t.id, t.title, t.is_pinned, t.is_essence, t.is_locked, t.replies_count, t.created_at,
@@ -383,6 +488,7 @@ async function handleAdminOverview(env) {
       essenceThreads: statsRow?.essence_threads ?? 0,
       lockedThreads: statsRow?.locked_threads ?? 0,
       zeroReplyThreads: statsRow?.zero_reply_threads ?? 0,
+      bannedUsers: statsRow?.banned_users ?? 0,
     },
     trend: [...trendMap.values()],
     recentThreads: (recentThreadsRes.results || []).map((r) => ({
@@ -501,6 +607,10 @@ async function handleAdminBatchThreads(env, request) {
         `DELETE FROM likes WHERE (target_type = 'thread' AND target_id IN (${ph}))
            OR (target_type = 'reply' AND target_id IN (SELECT id FROM replies WHERE thread_id IN (${ph})))`
       ).bind(...ids, ...ids),
+      env.DB.prepare(`DELETE FROM favorites WHERE thread_id IN (${ph})`).bind(...ids),
+      env.DB.prepare(`DELETE FROM poll_votes WHERE thread_id IN (${ph})`).bind(...ids),
+      env.DB.prepare(`DELETE FROM poll_options WHERE thread_id IN (${ph})`).bind(...ids),
+      env.DB.prepare(`DELETE FROM polls WHERE thread_id IN (${ph})`).bind(...ids),
       env.DB.prepare(`DELETE FROM thread_tags WHERE thread_id IN (${ph})`).bind(...ids),
       env.DB.prepare(`DELETE FROM replies WHERE thread_id IN (${ph})`).bind(...ids),
       env.DB.prepare(`DELETE FROM threads WHERE id IN (${ph})`).bind(...ids),
@@ -558,8 +668,10 @@ async function handleAdminUsers(env, url) {
   const p = url.searchParams
   const page = pageParam(p.get('page'))
   const limit = 12
+  const now = Math.floor(Date.now() / 1000)
   const q = cleanLine(p.get('q') || '', 24)
-  const role = ['admin', 'user'].includes(p.get('role')) ? p.get('role') : ''
+  const filter = p.get('filter') === 'banned' ? 'banned' : ''
+  const role = !filter && ['admin', 'user'].includes(p.get('role')) ? p.get('role') : ''
   const searchConds = []
   const searchBinds = []
   if (q) {
@@ -569,7 +681,10 @@ async function handleAdminUsers(env, url) {
   }
   const conds = [...searchConds]
   const binds = [...searchBinds]
-  if (role) {
+  if (filter === 'banned') {
+    conds.push('(u.banned_until < 0 OR u.banned_until > ?)')
+    binds.push(now)
+  } else if (role) {
     conds.push('u.role = ?')
     binds.push(role)
   }
@@ -585,13 +700,15 @@ async function handleAdminUsers(env, url) {
     env.DB.prepare(
       `SELECT COUNT(*) AS all_count,
               COALESCE(SUM(CASE WHEN u.role = 'admin' THEN 1 ELSE 0 END), 0) AS admins,
-              COALESCE(SUM(CASE WHEN u.role = 'user' THEN 1 ELSE 0 END), 0) AS users
+              COALESCE(SUM(CASE WHEN u.role = 'user' THEN 1 ELSE 0 END), 0) AS users,
+              COALESCE(SUM(CASE WHEN u.banned_until < 0 OR u.banned_until > ? THEN 1 ELSE 0 END), 0) AS banned
        FROM users u ${baseWhereSql}`
     )
-      .bind(...searchBinds)
+      .bind(now, ...searchBinds)
       .first(),
     env.DB.prepare(
-      `SELECT u.id, u.username, u.role, u.color, u.bio, u.created_at, u.last_seen_at,
+      `SELECT u.id, u.username, u.role, u.color, u.bio, u.signature, u.banned_until, u.ban_reason,
+              u.created_at, u.last_seen_at,
               (SELECT COUNT(*) FROM threads t WHERE t.user_id = u.id) AS threads,
               (SELECT COUNT(*) FROM replies r WHERE r.user_id = u.id) AS replies
        FROM users u ${whereSql} ORDER BY u.id ASC LIMIT ? OFFSET ?`
@@ -601,22 +718,56 @@ async function handleAdminUsers(env, url) {
   ])
 
   return json({
-    items: (listRes.results || []).map((u) => ({
-      id: u.id, username: u.username, role: u.role, color: u.color, bio: u.bio || '',
-      created_at: u.created_at, last_seen_at: u.last_seen_at || u.created_at,
-      threads: u.threads, replies: u.replies,
-    })),
+    items: (listRes.results || []).map((u) => {
+      const banned = isBanActive(u.banned_until, now)
+      return {
+        id: u.id, username: u.username, role: u.role, color: u.color, bio: u.bio || '', signature: u.signature || '',
+        created_at: u.created_at, last_seen_at: u.last_seen_at || u.created_at,
+        threads: u.threads, replies: u.replies,
+        banned,
+        banned_until: banned ? u.banned_until : 0,
+        ban_reason: banned ? u.ban_reason || '' : '',
+      }
+    }),
     counts: {
       all: countsRow?.all_count ?? 0,
       admins: countsRow?.admins ?? 0,
       users: countsRow?.users ?? 0,
+      banned: countsRow?.banned ?? 0,
     },
     role,
+    filter,
     page: safePage,
     pages,
     total,
     pageSize: limit,
   })
+}
+
+// 管理员封禁用户：days = 0 表示永久，否则为封禁天数；封禁同时清空该用户的全部会话
+async function handleAdminBan(env, request, id, actor) {
+  const body = await readBody(request)
+  const days = body.days === undefined ? 7 : parseInt(body.days, 10)
+  if (!Number.isInteger(days) || days < 0 || days > 3650) return fail('封禁时长不正确')
+  const reason = cleanLine(body.reason || '', 80) || '违反社区规则'
+  const target = await env.DB.prepare('SELECT id, username, role FROM users WHERE id = ?').bind(id).first()
+  if (!target) return fail('用户不存在', 404)
+  if (target.id === actor.id) return fail('不能封禁自己的账号', 400)
+  if (target.role === 'admin') return fail('不能封禁管理员账号，请先取消其管理员身份', 400)
+  const now = Math.floor(Date.now() / 1000)
+  const until = days === 0 ? -1 : now + days * 86400
+  await env.DB.batch([
+    env.DB.prepare('UPDATE users SET banned_until = ?, ban_reason = ? WHERE id = ?').bind(until, reason, id),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
+  ])
+  return json({ ok: true, user: { id: target.id, username: target.username, banned_until: until, ban_reason: reason } })
+}
+
+async function handleAdminUnban(env, id) {
+  const target = await env.DB.prepare('SELECT id, username FROM users WHERE id = ?').bind(id).first()
+  if (!target) return fail('用户不存在', 404)
+  await env.DB.prepare("UPDATE users SET banned_until = 0, ban_reason = '' WHERE id = ?").bind(id).run()
+  return json({ ok: true, user: { id: target.id, username: target.username, banned_until: 0, ban_reason: '' } })
 }
 
 // 管理员重置用户密码：写入新哈希并清空该用户全部登录会话
@@ -667,12 +818,23 @@ async function handleAdminDeleteUser(env, id, actor) {
   const ownPh = ownIds.map(() => '?').join(',')
 
   const stmts = [
+    env.DB.prepare('DELETE FROM favorites WHERE user_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM follows WHERE follower_id = ? OR followee_id = ?').bind(id, id),
+    env.DB.prepare('DELETE FROM poll_votes WHERE user_id = ?').bind(id),
+  ]
+  if (ownIds.length) {
+    stmts.push(env.DB.prepare(`DELETE FROM favorites WHERE thread_id IN (${ownPh})`).bind(...ownIds))
+    stmts.push(env.DB.prepare(`DELETE FROM poll_votes WHERE thread_id IN (${ownPh})`).bind(...ownIds))
+    stmts.push(env.DB.prepare(`DELETE FROM poll_options WHERE thread_id IN (${ownPh})`).bind(...ownIds))
+    stmts.push(env.DB.prepare(`DELETE FROM polls WHERE thread_id IN (${ownPh})`).bind(...ownIds))
+  }
+  stmts.push(
     env.DB.prepare('DELETE FROM likes WHERE user_id = ?').bind(id),
     env.DB.prepare(
       `DELETE FROM likes WHERE target_type = 'reply'
        AND target_id IN (SELECT id FROM replies WHERE user_id = ?${ownIds.length ? ` OR thread_id IN (${ownPh})` : ''})`
     ).bind(id, ...ownIds),
-  ]
+  )
   if (ownIds.length) {
     stmts.push(env.DB.prepare(`DELETE FROM likes WHERE target_type = 'thread' AND target_id IN (${ownPh})`).bind(...ownIds))
     stmts.push(env.DB.prepare(`DELETE FROM thread_tags WHERE thread_id IN (${ownPh})`).bind(...ownIds))
@@ -732,7 +894,7 @@ async function handleCreateReply(env, request, id, user) {
         created_at: now,
         liked: false,
         is_op: false,
-        author: { username: user.username, color: user.color, role: user.role },
+        author: { username: user.username, color: user.color, role: user.role, signature: user.signature || '' },
       },
     },
     201
@@ -778,19 +940,117 @@ async function toggleLike(env, user, type, id) {
   return json({ liked, likes: fresh?.likes ?? 0 })
 }
 
+/* ------------------------------- 收藏 / 投票 / 关注 ------------------------------- */
+
+async function toggleFavorite(env, user, id) {
+  const target = await env.DB.prepare('SELECT id FROM threads WHERE id = ?').bind(id).first()
+  if (!target) return fail('主题不存在或已被删除', 404)
+  const existing = await env.DB.prepare('SELECT 1 AS x FROM favorites WHERE user_id = ? AND thread_id = ?').bind(user.id, id).first()
+  let favorited
+  if (existing) {
+    await env.DB.prepare('DELETE FROM favorites WHERE user_id = ? AND thread_id = ?').bind(user.id, id).run()
+    favorited = false
+  } else {
+    await env.DB.prepare('INSERT OR IGNORE INTO favorites (user_id, thread_id, created_at) VALUES (?, ?, ?)')
+      .bind(user.id, id, Math.floor(Date.now() / 1000))
+      .run()
+    favorited = true
+  }
+  const fresh = await env.DB.prepare('SELECT COUNT(*) AS c FROM favorites WHERE thread_id = ?').bind(id).first()
+  return json({ favorited, favorites_count: fresh?.c ?? 0 })
+}
+
+async function handleVote(env, request, id, user) {
+  const thread = await env.DB.prepare('SELECT id, is_locked FROM threads WHERE id = ?').bind(id).first()
+  if (!thread) return fail('主题不存在或已被删除', 404)
+  const poll = await env.DB.prepare('SELECT is_multi FROM polls WHERE thread_id = ?').bind(id).first()
+  if (!poll) return fail('这篇主题没有投票', 404)
+  if (thread.is_locked) return fail('该主题已锁定，无法参与投票', 403)
+
+  const body = await readBody(request)
+  const raw = Array.isArray(body.option_ids) ? body.option_ids : body.option_id !== undefined ? [body.option_id] : []
+  const ids = [...new Set(raw.map((n) => parseInt(n, 10)).filter((n) => Number.isInteger(n) && n > 0))]
+  const optRes = await env.DB.prepare('SELECT id FROM poll_options WHERE thread_id = ?').bind(id).all()
+  const valid = new Set((optRes.results || []).map((r) => r.id))
+  if (!ids.length) return fail('请先选择一个选项')
+  if (ids.some((x) => !valid.has(x))) return fail('投票选项无效')
+  if (!poll.is_multi && ids.length !== 1) return fail('该投票为单选，只能选择一个选项')
+  if (poll.is_multi && ids.length > valid.size) return fail('所选项超出投票范围')
+
+  const now = Math.floor(Date.now() / 1000)
+  const stmts = [env.DB.prepare('DELETE FROM poll_votes WHERE thread_id = ? AND user_id = ?').bind(id, user.id)]
+  for (const oid of ids) {
+    stmts.push(env.DB.prepare('INSERT INTO poll_votes (thread_id, option_id, user_id, created_at) VALUES (?, ?, ?, ?)').bind(id, oid, user.id, now))
+  }
+  await env.DB.batch(stmts)
+  return json({ ok: true, poll: await getPoll(env, id, user.id) })
+}
+
+async function toggleFollow(env, viewer, username) {
+  const target = await env.DB.prepare('SELECT id, username FROM users WHERE username = ?').bind(username).first()
+  if (!target) return fail('用户不存在', 404)
+  if (target.id === viewer.id) return fail('不能关注自己', 400)
+  const existing = await env.DB.prepare('SELECT 1 AS x FROM follows WHERE follower_id = ? AND followee_id = ?').bind(viewer.id, target.id).first()
+  let following
+  if (existing) {
+    await env.DB.prepare('DELETE FROM follows WHERE follower_id = ? AND followee_id = ?').bind(viewer.id, target.id).run()
+    following = false
+  } else {
+    await env.DB.prepare('INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)')
+      .bind(viewer.id, target.id, Math.floor(Date.now() / 1000))
+      .run()
+    following = true
+  }
+  const fresh = await env.DB.prepare('SELECT COUNT(*) AS c FROM follows WHERE followee_id = ?').bind(target.id).first()
+  return json({ following, followers: fresh?.c ?? 0 })
+}
+
+// 我收藏的主题（仅登录用户可见自己的收藏）
+async function handleMyFavorites(env, url, user) {
+  const page = pageParam(url.searchParams.get('page'))
+  const limit = 12
+  const totalRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM favorites WHERE user_id = ?').bind(user.id).first()
+  const total = totalRow?.c ?? 0
+  const pages = Math.max(1, Math.ceil(total / limit))
+  const safePage = Math.min(page, pages)
+  const listRes = await env.DB.prepare(
+    `${THREAD_LIST_SELECT}
+     JOIN favorites f ON f.thread_id = t.id
+     WHERE f.user_id = ?
+     ORDER BY f.created_at DESC, t.id DESC
+     LIMIT ? OFFSET ?`
+  )
+    .bind(user.id, limit, (safePage - 1) * limit)
+    .all()
+  return json({
+    items: (listRes.results || []).map(rowToListItem),
+    page: safePage,
+    pages,
+    total,
+    pageSize: limit,
+  })
+}
+
 /* ------------------------------- 用户主页 ------------------------------- */
 
-async function handleGetUser(env, username) {
-  const u = await env.DB.prepare('SELECT id, username, role, color, bio, created_at FROM users WHERE username = ?').bind(username).first()
+async function handleGetUser(env, request, username) {
+  const now = Math.floor(Date.now() / 1000)
+  const u = await env.DB.prepare('SELECT id, username, role, color, bio, signature, banned_until, ban_reason, created_at FROM users WHERE username = ?')
+    .bind(username)
+    .first()
   if (!u) return fail('用户不存在', 404)
+  const viewer = await getSessionUser(env, request)
+  const banned = isBanActive(u.banned_until, now)
 
-  const [statsRow, threadsRes, repliesRes] = await Promise.all([
+  const [statsRow, threadsRes, repliesRes, followRow] = await Promise.all([
     env.DB.prepare(
       `SELECT (SELECT COUNT(*) FROM threads WHERE user_id = ?) AS threads,
               (SELECT COUNT(*) FROM replies WHERE user_id = ?) AS replies,
-              (SELECT COALESCE(SUM(likes), 0) FROM threads WHERE user_id = ?) + (SELECT COALESCE(SUM(likes), 0) FROM replies WHERE user_id = ?) AS likes`
+              (SELECT COALESCE(SUM(likes), 0) FROM threads WHERE user_id = ?) + (SELECT COALESCE(SUM(likes), 0) FROM replies WHERE user_id = ?) AS likes,
+              (SELECT COUNT(*) FROM follows WHERE followee_id = ?) AS followers,
+              (SELECT COUNT(*) FROM follows WHERE follower_id = ?) AS following`
     )
-      .bind(u.id, u.id, u.id, u.id)
+      .bind(u.id, u.id, u.id, u.id, u.id, u.id)
       .first(),
     env.DB.prepare(`${THREAD_LIST_SELECT} WHERE t.user_id = ? ORDER BY t.is_pinned DESC, t.created_at DESC LIMIT 12`).bind(u.id).all(),
     env.DB.prepare(
@@ -800,12 +1060,25 @@ async function handleGetUser(env, username) {
     )
       .bind(u.id)
       .all(),
+    viewer
+      ? env.DB.prepare('SELECT 1 AS x FROM follows WHERE follower_id = ? AND followee_id = ?').bind(viewer.id, u.id).first()
+      : Promise.resolve(null),
   ])
 
   return json({
     user: {
       ...publicUser(u),
-      stats: { threads: statsRow?.threads ?? 0, replies: statsRow?.replies ?? 0, likes: statsRow?.likes ?? 0 },
+      stats: {
+        threads: statsRow?.threads ?? 0,
+        replies: statsRow?.replies ?? 0,
+        likes: statsRow?.likes ?? 0,
+        followers: statsRow?.followers ?? 0,
+        following: statsRow?.following ?? 0,
+      },
+      following: !!followRow,
+      banned,
+      banned_until: banned ? u.banned_until : 0,
+      ban_reason: banned ? u.ban_reason || '' : '',
     },
     threads: (threadsRes.results || []).map(rowToListItem),
     replies: (repliesRes.results || []).map((r) => ({
@@ -843,7 +1116,7 @@ async function handleRegister(env, request) {
 
   const cookie = await createSession(env, id, request)
   return json(
-    { ok: true, user: { id, username, role: 'user', color: pickColor(username), bio: '', created_at: now } },
+    { ok: true, user: { id, username, role: 'user', color: pickColor(username), bio: '', signature: '', created_at: now } },
     201,
     { 'set-cookie': cookie }
   )
@@ -858,6 +1131,12 @@ async function handleLogin(env, request) {
   const row = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(username).first()
   const ok = row ? await verifyPassword(password, row.password_hash) : false
   if (!ok) return fail('用户名或密码不正确', 401)
+  if (isBanActive(row.banned_until)) {
+    return fail(`${banText(row.banned_until, row.ban_reason)}，如有疑问请联系管理员。`, 403, {
+      banned_until: row.banned_until,
+      ban_reason: row.ban_reason || '',
+    })
+  }
 
   const cookie = await createSession(env, row.id, request)
   await env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(Math.floor(Date.now() / 1000), row.id).run()
@@ -866,10 +1145,19 @@ async function handleLogin(env, request) {
 
 async function handleUpdateMe(env, request, user) {
   const body = await readBody(request)
-  if (body.bio === undefined) return fail('没有需要更新的内容')
-  const bio = cleanLine(body.bio, 120)
-  await env.DB.prepare('UPDATE users SET bio = ? WHERE id = ?').bind(bio, user.id).run()
-  return json({ ok: true, user: { ...user, bio } })
+  const next = { bio: user.bio || '', signature: user.signature || '' }
+  let changed = false
+  if (body.bio !== undefined) {
+    next.bio = cleanLine(body.bio, 120)
+    changed = true
+  }
+  if (body.signature !== undefined) {
+    next.signature = cleanLine(body.signature, 80)
+    changed = true
+  }
+  if (!changed) return fail('没有需要更新的内容')
+  await env.DB.prepare('UPDATE users SET bio = ?, signature = ? WHERE id = ?').bind(next.bio, next.signature, user.id).run()
+  return json({ ok: true, user: { ...user, bio: next.bio, signature: next.signature } })
 }
 
 /* ------------------------------- 路由入口 ------------------------------- */
@@ -904,6 +1192,12 @@ export async function onRequest(context) {
         if (method === 'POST') return await handleAdminResetPassword(env, request, parseInt(pm[1], 10))
         return fail('不支持的请求方法', 405)
       }
+      const bm = path.match(/^\/admin\/users\/(\d{1,10})\/(ban|unban)$/)
+      if (bm) {
+        if (method !== 'POST') return fail('不支持的请求方法', 405)
+        const uid = parseInt(bm[1], 10)
+        return bm[2] === 'ban' ? await handleAdminBan(env, request, uid, user) : await handleAdminUnban(env, uid)
+      }
       const am = path.match(/^\/admin\/users\/(\d{1,10})$/)
       if (am) {
         const id = parseInt(am[1], 10)
@@ -934,11 +1228,32 @@ export async function onRequest(context) {
       return fail('不支持的请求方法', 405)
     }
 
+    // ---- 我的收藏（需登录） ----
+    if (path === '/me/favorites' && method === 'GET') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('请先登录后再操作', 401)
+      return await handleMyFavorites(env, url, user)
+    }
+
     m = path.match(/^\/threads\/(\d{1,10})\/like$/)
     if (m && method === 'POST') {
       const user = await getSessionUser(env, request)
       if (!user) return fail('登录后才能点赞哦', 401)
       return await toggleLike(env, user, 'thread', parseInt(m[1], 10))
+    }
+
+    m = path.match(/^\/threads\/(\d{1,10})\/favorite$/)
+    if (m && method === 'POST') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('登录后才能收藏主题', 401)
+      return await toggleFavorite(env, user, parseInt(m[1], 10))
+    }
+
+    m = path.match(/^\/threads\/(\d{1,10})\/vote$/)
+    if (m && method === 'POST') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('登录后才能参与投票', 401)
+      return await handleVote(env, request, parseInt(m[1], 10), user)
     }
 
     m = path.match(/^\/threads\/(\d{1,10})\/replies$/)
@@ -962,8 +1277,15 @@ export async function onRequest(context) {
       return await handleDeleteReply(env, parseInt(m[1], 10), user)
     }
 
+    m = path.match(/^\/users\/([^/]{1,64})\/follow$/)
+    if (m && method === 'POST') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('登录后才能关注用户', 401)
+      return await toggleFollow(env, user, safeDecode(m[1]))
+    }
+
     m = path.match(/^\/users\/([^/]{1,64})$/)
-    if (m && method === 'GET') return await handleGetUser(env, safeDecode(m[1]))
+    if (m && method === 'GET') return await handleGetUser(env, request, safeDecode(m[1]))
 
     // ---- 账号 ----
     if (path === '/auth/register' && method === 'POST') return await handleRegister(env, request)

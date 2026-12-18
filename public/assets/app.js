@@ -60,6 +60,8 @@ function renderNavAuth() {
       </div>
       <div class="panel-sep"></div>
       <a class="panel-item" href="/u/${encodeURIComponent(u.username)}" data-link role="menuitem">${icon('user', 15)}个人主页</a>
+      <a class="panel-item" href="/favorites" data-link role="menuitem">${icon('bookmark', 15)}我的收藏</a>
+      <a class="panel-item" href="/settings" data-link role="menuitem">${icon('settings', 15)}个人设置</a>
       <a class="panel-item" href="/new" data-link role="menuitem">${icon('pen-line', 15)}发布主题</a>
       ${u.role === 'admin' ? `<a class="panel-item" href="/admin" data-link role="menuitem">${icon('shield', 15)}管理后台</a>` : ''}
       <button class="panel-item danger" type="button" data-action="logout" role="menuitem">${icon('log-out', 15)}退出登录</button>
@@ -122,6 +124,8 @@ function renderDrawer() {
     ? `<div class="drawer-user">${avatarHtml(u, 38)}<div><b>${escapeHtml(u.username)}</b><span>${u.role === 'admin' ? '管理员' : '社区成员'}</span></div></div>
        <a class="drawer-link" href="/new" data-link>${icon('pen-line', 16)}发布主题</a>
        <a class="drawer-link" href="/u/${encodeURIComponent(u.username)}" data-link>${icon('user', 16)}个人主页</a>
+       <a class="drawer-link" href="/favorites" data-link>${icon('bookmark', 16)}我的收藏</a>
+       <a class="drawer-link" href="/settings" data-link>${icon('settings', 16)}个人设置</a>
        ${u.role === 'admin' ? `<a class="drawer-link" href="/admin" data-link>${icon('shield', 16)}管理后台</a>` : ''}
        <button class="drawer-link danger" type="button" data-action="logout">${icon('log-out', 16)}退出登录</button>`
     : `<div class="drawer-auth">
@@ -206,6 +210,8 @@ function parseRoute() {
   if (pathname === '/login') return { name: 'auth', mode: 'login', query }
   if (pathname === '/register') return { name: 'auth', mode: 'register', query }
   if (pathname === '/search') return { name: 'search', query }
+  if (pathname === '/favorites') return { name: 'favorites', query }
+  if (pathname === '/settings') return { name: 'settings', query }
   if (pathname === '/admin') return { name: 'admin', query }
   return { name: 'notfound', query }
 }
@@ -245,8 +251,9 @@ async function renderRoute({ scrollTop = true } = {}) {
   closeDrawer()
   if (scrollTop) window.scrollTo(0, 0)
 
-  // 未登录访问发布页 / 管理后台 → 去登录
-  if ((route.name === 'new' || route.name === 'admin') && !state.user) {
+  // 未登录访问发布页 / 我的收藏 / 个人设置 / 管理后台 → 去登录
+  const loginNeeded = route.name === 'new' || route.name === 'favorites' || route.name === 'settings' || route.name === 'admin'
+  if (loginNeeded && !state.user) {
     const next = encodeURIComponent(route.name === 'admin' ? '/admin' + (location.search || '') : location.pathname + location.search)
     history.replaceState(null, '', `/login?next=${next}`)
     route = parseRoute()
@@ -268,6 +275,8 @@ async function renderRoute({ scrollTop = true } = {}) {
     else if (route.name === 'new') view = views.renderCompose({ query: route.query })
     else if (route.name === 'auth') view = views.renderAuth({ mode: route.mode, query: route.query })
     else if (route.name === 'search') view = await views.renderSearch({ query: route.query })
+    else if (route.name === 'favorites') view = await views.renderFavorites({ query: route.query })
+    else if (route.name === 'settings') view = views.renderSettings()
     else if (route.name === 'admin') view = await views.renderAdmin({ query: route.query })
     else view = views.renderNotFound()
   } catch (err) {
@@ -486,6 +495,182 @@ async function adminFlag(btn) {
   }
 }
 
+/* ------------------------------ 收藏 / 投票 / 关注 / 表情 ------------------------------ */
+
+async function toggleFavorite(btn) {
+  if (!state.user) {
+    toast('登录后才能收藏主题', 'info')
+    goLogin()
+    return
+  }
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  try {
+    const res = await api(`/threads/${btn.dataset.id}/favorite`, { method: 'POST' })
+    btn.classList.toggle('active', res.favorited)
+    btn.setAttribute('aria-pressed', String(res.favorited))
+    const label = btn.querySelector('.fav-label')
+    if (label) label.textContent = res.favorited ? '已收藏' : '收藏'
+    let count = btn.querySelector('.fav-count')
+    if (res.favorites_count > 0) {
+      if (!count) {
+        count = document.createElement('b')
+        count.className = 'fav-count'
+        btn.appendChild(count)
+      }
+      count.textContent = String(res.favorites_count)
+    } else if (count) {
+      count.remove()
+    }
+    toast(res.favorited ? '已收藏，可在「我的收藏」中查看' : '已取消收藏', 'success')
+  } catch (err) {
+    toast(err.message || '操作失败', 'error')
+  } finally {
+    delete btn.dataset.busy
+  }
+}
+
+async function pollOption(btn) {
+  if (!state.user) {
+    toast('登录后才能参与投票', 'info')
+    goLogin()
+    return
+  }
+  const card = btn.closest('.poll-card')
+  if (!card || btn.disabled) return
+  // 多选：先在本地切换选中状态，再由「提交投票」统一提交
+  if (card.dataset.multi === '1') {
+    const on = btn.classList.toggle('selected')
+    btn.setAttribute('aria-pressed', String(on))
+    return
+  }
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  try {
+    await api(`/threads/${card.dataset.thread}/vote`, { method: 'POST', body: { option_ids: [Number(btn.dataset.id)] } })
+    toast('投票成功', 'success')
+    await reloadRoute()
+  } catch (err) {
+    toast(err.message || '投票失败', 'error')
+    delete btn.dataset.busy
+  }
+}
+
+async function pollSubmit(btn) {
+  const card = btn.closest('.poll-card')
+  if (!card) return
+  const ids = Array.from(card.querySelectorAll('.poll-option.selected')).map((el) => Number(el.dataset.id))
+  if (!ids.length) {
+    toast('请至少选择一个选项', 'info')
+    return
+  }
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  try {
+    await api(`/threads/${card.dataset.thread}/vote`, { method: 'POST', body: { option_ids: ids } })
+    toast('投票成功', 'success')
+    await reloadRoute()
+  } catch (err) {
+    toast(err.message || '投票失败', 'error')
+    delete btn.dataset.busy
+  }
+}
+
+async function toggleFollow(btn) {
+  if (!state.user) {
+    toast('登录后才能关注用户', 'info')
+    goLogin()
+    return
+  }
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  try {
+    const res = await api(`/users/${encodeURIComponent(btn.dataset.username)}/follow`, { method: 'POST' })
+    btn.classList.toggle('active', res.following)
+    btn.setAttribute('aria-pressed', String(res.following))
+    btn.dataset.following = res.following ? '1' : '0'
+    btn.innerHTML = `${icon(res.following ? 'user-check' : 'user-plus', 14)}<span class="follow-label">${res.following ? '已关注' : '关注'}</span>`
+    const cnt = document.querySelector('.js-follower-count')
+    if (cnt) cnt.textContent = String(res.followers)
+    toast(res.following ? `已关注 ${btn.dataset.username}` : `已取消关注 ${btn.dataset.username}`, 'success')
+  } catch (err) {
+    toast(err.message || '操作失败', 'error')
+  } finally {
+    delete btn.dataset.busy
+  }
+}
+
+function toggleEmoji(btn) {
+  const panel = $('emoji-panel')
+  if (!panel) return
+  const show = panel.hidden
+  panel.hidden = !show
+  btn.setAttribute('aria-expanded', String(show))
+}
+
+function insertEmoji(btn) {
+  const ta = $('reply-content')
+  if (!ta) return
+  const emoji = btn.dataset.emoji || ''
+  const start = ta.selectionStart ?? ta.value.length
+  const end = ta.selectionEnd ?? ta.value.length
+  ta.value = ta.value.slice(0, start) + emoji + ta.value.slice(end)
+  const pos = start + emoji.length
+  ta.focus()
+  ta.setSelectionRange(pos, pos)
+  ta.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+function pollAddOption() {
+  const wrap = $('poll-options-edit')
+  if (!wrap) return
+  const rows = wrap.querySelectorAll('.poll-opt-row')
+  if (rows.length >= 8) {
+    toast('投票最多支持 8 个选项', 'info')
+    return
+  }
+  const row = document.createElement('div')
+  row.className = 'poll-opt-row'
+  row.innerHTML = `<input class="text-input poll-opt-input" type="text" maxlength="40" placeholder="选项 ${rows.length + 1}" autocomplete="off"><button type="button" class="icon-act danger" data-action="poll-remove-option" aria-label="删除该选项" title="删除该选项">${icon('x', 14)}</button>`
+  wrap.appendChild(row)
+  row.querySelector('input')?.focus()
+}
+
+function pollRemoveOption(btn) {
+  const wrap = $('poll-options-edit')
+  if (!wrap) return
+  const rows = wrap.querySelectorAll('.poll-opt-row')
+  if (rows.length <= 2) {
+    toast('投票至少需要 2 个选项', 'info')
+    return
+  }
+  btn.closest('.poll-opt-row')?.remove()
+  wrap.querySelectorAll('.poll-opt-row input').forEach((inp, i) => {
+    inp.placeholder = `选项 ${i + 1}`
+  })
+}
+
+function togglePollFields(checkbox) {
+  const fields = $('poll-fields')
+  if (!fields) return
+  fields.hidden = !checkbox.checked
+  if (checkbox.checked) $('poll-options-edit')?.querySelector('input')?.focus()
+}
+
+function insertHide() {
+  const ta = $('compose-content')
+  if (!ta) return
+  const start = ta.selectionStart ?? 0
+  const end = ta.selectionEnd ?? 0
+  const selected = ta.value.slice(start, end) || '在这里填写回复后可见的内容'
+  const wrapped = `[hide]\n${selected}\n[/hide]`
+  ta.value = ta.value.slice(0, start) + wrapped + ta.value.slice(end)
+  ta.focus()
+  const innerStart = start + '[hide]\n'.length
+  ta.setSelectionRange(innerStart, innerStart + selected.length)
+  toast('已插入回复可见内容块，读者回复本帖后即可查看', 'info')
+}
+
 /* ------------------------------ 管理后台交互 ------------------------------ */
 
 const BATCH_TEXT = {
@@ -650,6 +835,109 @@ async function submitResetPassword(form) {
   }
 }
 
+function adminBan(btn) {
+  const { id, name = '' } = btn.dataset
+  openModal(`<div class="modal-head">
+      <span class="modal-icon danger">${icon('ban', 18)}</span>
+      <div class="modal-head-text">
+        <h3 class="modal-title" id="modal-title">封禁用户</h3>
+        <p class="modal-sub">封禁「${escapeHtml(name)}」后，对方将立即退出登录，且无法登录、发帖或回复</p>
+      </div>
+      <button class="icon-btn modal-x" type="button" data-action="modal-close" aria-label="关闭">${icon('x', 16)}</button>
+    </div>
+    <form class="modal-form" id="admin-ban-form" data-id="${escapeHtml(String(id))}" data-name="${escapeHtml(name)}" novalidate>
+      <label class="modal-label" for="ban-days">封禁时长</label>
+      <select class="text-input" id="ban-days" name="days">
+        <option value="1">1 天</option>
+        <option value="3">3 天</option>
+        <option value="7" selected>7 天</option>
+        <option value="30">30 天</option>
+        <option value="0">永久封禁</option>
+      </select>
+      <label class="modal-label" for="ban-reason">封禁原因</label>
+      <input class="text-input" id="ban-reason" name="reason" type="text" maxlength="80" value="违反社区规则" autocomplete="off">
+      <p class="modal-hint">${icon('info', 13)}<span>原因会展示在对方登录时的提示以及个人主页的封禁标识旁；封禁可随时解除。</span></p>
+      <p class="form-error" id="ban-error" hidden></p>
+      <div class="modal-actions">
+        <button class="btn btn-soft btn-sm" type="button" data-action="modal-close">取消</button>
+        <button class="btn btn-danger btn-sm" type="submit" id="ban-submit">${icon('ban', 14)}确认封禁</button>
+      </div>
+    </form>`)
+}
+
+async function submitBan(form) {
+  const { id, name = '' } = form.dataset
+  const days = parseInt(form.elements.namedItem('days')?.value, 10)
+  const reason = form.reason.value.trim()
+  const errEl = $('ban-error')
+  if (errEl) errEl.hidden = true
+  if (!Number.isInteger(days) || days < 0) {
+    if (errEl) {
+      errEl.textContent = '请选择封禁时长'
+      errEl.hidden = false
+    }
+    return
+  }
+  const submitBtn = $('ban-submit')
+  if (submitBtn) {
+    submitBtn.disabled = true
+    submitBtn.textContent = '处理中…'
+  }
+  try {
+    await api(`/admin/users/${encodeURIComponent(id)}/ban`, { method: 'POST', body: { days, reason } })
+    closeModal()
+    toast(`已封禁「${name}」${days === 0 ? '（永久）' : ` ${days} 天`}，其登录会话已失效`, 'success', 4200)
+    await reloadRoute()
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message || '封禁失败，请稍后再试'
+      errEl.hidden = false
+    }
+    if (submitBtn) {
+      submitBtn.disabled = false
+      submitBtn.innerHTML = `${icon('ban', 14)}确认封禁`
+    }
+  }
+}
+
+async function adminUnban(btn) {
+  const { id, name = '' } = btn.dataset
+  if (!window.confirm(`确定解除对「${name}」的封禁吗？解除后对方可以立即重新登录。`)) return
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  try {
+    await api(`/admin/users/${encodeURIComponent(id)}/unban`, { method: 'POST' })
+    toast(`已解除对「${name}」的封禁`, 'success')
+    await reloadRoute()
+  } catch (err) {
+    toast(err.message || '操作失败', 'error')
+    delete btn.dataset.busy
+  }
+}
+
+async function submitSettings(form) {
+  const bio = form.bio.value.trim()
+  const signature = form.signature.value.trim()
+  const errEl = $('settings-error')
+  const btn = $('settings-submit')
+  if (errEl) errEl.hidden = true
+  if (bio.length > 120) return showFormError('settings-error', '个人简介最多 120 字')
+  if (signature.length > 80) return showFormError('settings-error', '签名档最多 80 字')
+  btn.disabled = true
+  btn.textContent = '保存中…'
+  try {
+    const res = await api('/auth/me', { method: 'PATCH', body: { bio, signature } })
+    setUser(res.user)
+    renderNavAuth()
+    toast('个人设置已保存', 'success')
+  } catch (err) {
+    showFormError('settings-error', err.message || '保存失败，请稍后再试')
+  } finally {
+    btn.disabled = false
+    btn.innerHTML = `${icon('check', 15)}保存设置`
+  }
+}
+
 function toggleTags(btn) {
   const card = $('tags-card')
   const body = $('tags-body')
@@ -760,10 +1048,22 @@ async function submitCompose(form) {
   if (content.length < 2) return showFormError('compose-error', '正文内容不能为空')
   if (cover && !/^https?:\/\//i.test(cover)) return showFormError('compose-error', '封面图地址需要以 http:// 或 https:// 开头')
 
+  // 可选投票：仅在勾选「添加投票」时提交
+  let poll
+  if ($('poll-enable')?.checked) {
+    const options = Array.from(form.querySelectorAll('.poll-opt-input')).map((i) => i.value.trim()).filter(Boolean)
+    if (options.length < 2) return showFormError('compose-error', '投票至少需要填写 2 个有效选项')
+    if (options.length > 8) return showFormError('compose-error', '投票最多支持 8 个选项')
+    if (new Set(options).size !== options.length) return showFormError('compose-error', '投票选项不能重复')
+    poll = { multi: !!$('poll-multi')?.checked, options }
+  }
+
   btn.disabled = true
   btn.textContent = '发布中…'
   try {
-    const res = await api('/threads', { method: 'POST', body: { board, title, content, tags, cover } })
+    const payload = { board, title, content, tags, cover }
+    if (poll) payload.poll = poll
+    const res = await api('/threads', { method: 'POST', body: payload })
     toast('主题发布成功', 'success')
     refreshMeta()
     navigate(`/t/${res.id}`, { replace: true })
@@ -865,6 +1165,39 @@ function bindEvents() {
         break
       case 'like-reply':
         await toggleLike('reply', actionEl.dataset.id, actionEl)
+        break
+      case 'toggle-favorite':
+        await toggleFavorite(actionEl)
+        break
+      case 'poll-option':
+        await pollOption(actionEl)
+        break
+      case 'poll-submit':
+        await pollSubmit(actionEl)
+        break
+      case 'toggle-follow':
+        await toggleFollow(actionEl)
+        break
+      case 'toggle-emoji':
+        toggleEmoji(actionEl)
+        break
+      case 'insert-emoji':
+        insertEmoji(actionEl)
+        break
+      case 'poll-add-option':
+        pollAddOption()
+        break
+      case 'poll-remove-option':
+        pollRemoveOption(actionEl)
+        break
+      case 'insert-hide':
+        insertHide()
+        break
+      case 'admin-ban':
+        adminBan(actionEl)
+        break
+      case 'admin-unban':
+        await adminUnban(actionEl)
         break
       case 'quote-reply':
         startQuote(actionEl)
@@ -973,6 +1306,12 @@ function bindEvents() {
     } else if (form.id === 'admin-reset-form') {
       e.preventDefault()
       await submitResetPassword(form)
+    } else if (form.id === 'admin-ban-form') {
+      e.preventDefault()
+      await submitBan(form)
+    } else if (form.id === 'settings-form') {
+      e.preventDefault()
+      await submitSettings(form)
     }
   })
 
@@ -986,12 +1325,20 @@ function bindEvents() {
       updateBatchBar()
     } else if (target.classList.contains('adm-check')) {
       updateBatchBar()
+    } else if (target.id === 'poll-enable') {
+      togglePollFields(target)
     }
   })
 
   document.addEventListener('input', (e) => {
     if (e.target.matches && e.target.matches('#compose-form input[name="title"]')) {
       const counter = $('title-count')
+      if (counter) counter.textContent = `${e.target.value.length}/80`
+    } else if (e.target.id === 'settings-bio') {
+      const counter = $('bio-count')
+      if (counter) counter.textContent = `${e.target.value.length}/120`
+    } else if (e.target.id === 'settings-signature') {
+      const counter = $('signature-count')
       if (counter) counter.textContent = `${e.target.value.length}/80`
     }
   })

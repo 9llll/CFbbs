@@ -4924,3 +4924,767 @@ body.admin-layout .layout {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ==========================================================================
+   v1.3 互动增强：投票 / 回复可见 / 收藏关注 / 个人设置 / 表情 / 封禁
+   ========================================================================== */
+
+.btn-danger {
+  background: #ef4444;
+  color: #fff;
+}
+
+.btn-danger:hover {
+  background: #dc2626;
+}
+
+/* ----- 列表与卡片上的投票标记 ----- */
+.t-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  height: 1.15rem;
+  padding: 0 0.38rem;
+  border-radius: 0.32rem;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.t-flag-poll {
+  color: #7c3aed;
+  background: rgba(139, 92, 246, 0.13);
+}
+
+[data-theme="dark"] .t-flag-poll {
+  color: #c4b5fd;
+  background: rgba(139, 92, 246, 0.22);
+}
+
+/* ----- 投票卡片 ----- */
+.poll-card {
+  margin-top: 1.05rem;
+  padding: 0.85rem 0.9rem 0.9rem;
+  border: 1px solid var(--line-divider);
+  border-radius: 0.85rem;
+  background: color-mix(in oklab, var(--btn-regular-bg) 36%, var(--card-bg));
+}
+
+.poll-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.6rem;
+  margin-bottom: 0.6rem;
+}
+
+.poll-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--text-1);
+}
+
+.poll-title .icon {
+  color: var(--primary);
+}
+
+.poll-sub {
+  font-size: 11.5px;
+  color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.poll-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.poll-option {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1.1rem minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 0.5rem;
+  width: 100%;
+  padding: 0.55rem 0.65rem 0.62rem;
+  text-align: left;
+  border-radius: 0.6rem;
+  border: 1px solid var(--line-divider);
+  background: var(--card-bg);
+  overflow: hidden;
+  transition: border-color 0.15s, background-color 0.15s, transform 0.1s;
+}
+
+.poll-option:hover:not(.locked) {
+  border-color: var(--primary-border-soft);
+  background: color-mix(in oklab, var(--primary) 6%, var(--card-bg));
+}
+
+.poll-option:active:not(.locked) {
+  transform: scale(0.997);
+}
+
+.poll-option.mine {
+  border-color: var(--primary-border-soft);
+  background: color-mix(in oklab, var(--primary) 9%, var(--card-bg));
+}
+
+.poll-option.multi.selected {
+  border-color: var(--primary);
+  background: color-mix(in oklab, var(--primary) 14%, var(--card-bg));
+}
+
+.poll-option.locked {
+  cursor: default;
+}
+
+.poll-mark {
+  display: grid;
+  place-items: center;
+  width: 1.1rem;
+  height: 1.1rem;
+  border-radius: 50%;
+  border: 1.5px solid var(--text-5);
+  color: #fff;
+}
+
+.poll-option.multi .poll-mark {
+  border-radius: 0.32rem;
+}
+
+.poll-option.mine .poll-mark,
+.poll-option.selected .poll-mark {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.poll-text {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+
+.poll-num {
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.poll-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+}
+
+.poll-bar i {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+  opacity: 0.45;
+  border-radius: 0 2px 2px 0;
+  transition: width 0.3s var(--ease);
+}
+
+.poll-option.mine .poll-bar i {
+  opacity: 0.85;
+}
+
+.poll-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-top: 0.7rem;
+}
+
+.poll-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 11.5px;
+  color: var(--text-4);
+}
+
+.poll-state.done {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+/* ----- 回复可见内容 ----- */
+.hide-box {
+  margin: 0.9rem 0;
+  border: 1px solid color-mix(in oklab, var(--primary) 30%, var(--line-divider));
+  border-radius: 0.8rem;
+  background: color-mix(in oklab, var(--primary) 5%, var(--card-bg));
+  overflow: hidden;
+}
+
+.hide-box-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.42rem 0.8rem;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.hide-box-body {
+  padding: 0.6rem 0.85rem 0.7rem;
+}
+
+.hide-box-body > :first-child {
+  margin-top: 0;
+}
+
+.hide-box-body > :last-child {
+  margin-bottom: 0;
+}
+
+.hide-locked {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  margin: 0.9rem 0;
+  padding: 0.8rem 0.9rem;
+  border: 1px dashed var(--primary-border-soft);
+  border-radius: 0.8rem;
+  background: color-mix(in oklab, var(--btn-regular-bg) 45%, var(--card-bg));
+}
+
+.hide-locked-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 2.1rem;
+  height: 2.1rem;
+  border-radius: 0.6rem;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.hide-locked-text b {
+  display: block;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-1);
+}
+
+.hide-locked-text p {
+  margin: 0.1rem 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+
+/* ----- 签名档 ----- */
+.article-signature {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-top: 1rem;
+  padding-top: 0.8rem;
+  border-top: 1px dashed var(--line-divider);
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-3);
+}
+
+.article-tags + .article-signature {
+  margin-top: 0.55rem;
+  padding-top: 0;
+  border-top: none;
+}
+
+.signature-label {
+  flex-shrink: 0;
+  padding: 0 0.35rem;
+  border-radius: 0.3rem;
+  background: var(--btn-regular-bg);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-4);
+}
+
+.reply-signature {
+  margin-top: 0.4rem;
+  padding-left: 0.55rem;
+  border-left: 2px solid var(--line-divider);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-4);
+}
+
+.user-signature {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.4rem;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+.user-signature .icon {
+  flex-shrink: 0;
+  color: var(--text-5);
+}
+
+/* ----- 收藏 / 关注 ----- */
+.fav-btn.active {
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-color: var(--primary-border-soft);
+}
+
+.fav-count {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.follow-btn.active {
+  background: var(--btn-regular-bg-active);
+  color: var(--primary);
+}
+
+/* ----- 封禁相关 ----- */
+.role-user {
+  color: var(--text-3);
+  background: var(--btn-regular-bg);
+}
+
+.role-banned {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+[data-theme="dark"] .role-banned {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.22);
+}
+
+.ban-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  margin: 0 1.25rem 1rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 0.7rem;
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  background: rgba(239, 68, 68, 0.09);
+  color: #b91c1c;
+  font-size: 12px;
+}
+
+[data-theme="dark"] .ban-banner {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.32);
+}
+
+.ban-banner .icon {
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+}
+
+.ban-banner-text b {
+  display: block;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.ban-banner-text p {
+  margin: 0.1rem 0 0;
+  line-height: 1.6;
+  opacity: 0.9;
+}
+
+.modal-icon.danger {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+}
+
+select.text-input {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.adm-user-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 0.3rem;
+}
+
+.adm-ban-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-top: 0.15rem;
+  color: #dc2626;
+}
+
+[data-theme="dark"] .adm-ban-note {
+  color: #fca5a5;
+}
+
+/* ----- 编辑器：回复可见按钮 / 提示 / 表情 ----- */
+.editor-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.editor-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  height: 1.85rem;
+  padding: 0 0.6rem;
+  border-radius: 0.45rem;
+  background: var(--btn-regular-bg);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.editor-tool-btn:hover {
+  background: var(--btn-regular-bg-hover);
+  color: var(--primary);
+}
+
+.editor-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.3rem;
+  margin: 0.4rem 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-4);
+}
+
+.editor-tip .icon {
+  flex-shrink: 0;
+  margin-top: 0.15rem;
+}
+
+.editor-tip code {
+  padding: 0.05rem 0.3rem;
+  border-radius: 0.28rem;
+  background: var(--btn-regular-bg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.editor-unlock-tip {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 0.5rem;
+  background: var(--primary-soft);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+}
+
+.editor-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.emoji-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  height: 2rem;
+  padding: 0 0.6rem;
+  border-radius: 0.5rem;
+  background: var(--btn-regular-bg);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.emoji-toggle:hover,
+.emoji-toggle[aria-expanded="true"] {
+  background: var(--btn-regular-bg-hover);
+  color: var(--primary);
+}
+
+.emoji-panel {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(2rem, 1fr));
+  gap: 0.15rem;
+  max-height: 9.5rem;
+  margin-top: 0.5rem;
+  padding: 0.45rem;
+  border: 1px solid var(--line-divider);
+  border-radius: 0.6rem;
+  background: var(--card-bg);
+  overflow-y: auto;
+}
+
+.emoji-item {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 0.4rem;
+  font-size: 1.1rem;
+  line-height: 1;
+  transition: background-color 0.12s, transform 0.12s;
+}
+
+.emoji-item:hover {
+  background: var(--btn-regular-bg);
+  transform: scale(1.12);
+}
+
+/* ----- 发帖页：投票创建器 ----- */
+.poll-builder {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding-top: 0.55rem;
+}
+
+.poll-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  position: relative;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.poll-switch input {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 0;
+}
+
+.poll-switch-ui {
+  position: relative;
+  flex-shrink: 0;
+  width: 2.1rem;
+  height: 1.2rem;
+  border-radius: 999px;
+  background: var(--btn-regular-bg-active);
+  transition: background-color 0.18s;
+}
+
+.poll-switch-ui::after {
+  content: '';
+  position: absolute;
+  top: 0.15rem;
+  left: 0.15rem;
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform 0.18s var(--ease);
+}
+
+.poll-switch input:checked + .poll-switch-ui {
+  background: var(--primary);
+}
+
+.poll-switch input:checked + .poll-switch-ui::after {
+  transform: translateX(0.9rem);
+}
+
+.poll-switch input:focus-visible + .poll-switch-ui {
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.poll-switch-sm {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.poll-builder-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.poll-options-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.poll-opt-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.poll-opt-row .text-input {
+  font-family: var(--font-sans);
+  font-weight: 500;
+  letter-spacing: 0;
+  font-size: 13.5px;
+}
+
+.poll-builder-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.poll-builder-hint {
+  font-size: 11.5px;
+  color: var(--text-4);
+}
+
+/* ----- 个人设置页 ----- */
+.settings-card {
+  padding-bottom: 1.25rem;
+}
+
+.settings-profile {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  margin: 0 1.25rem;
+  padding: 0.85rem 0.9rem;
+  border-radius: 0.8rem;
+  background: color-mix(in oklab, var(--btn-regular-bg) 40%, var(--card-bg));
+}
+
+.settings-profile-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-profile-text b {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text-1);
+}
+
+.settings-profile-text > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  margin: 1rem 1.25rem 0;
+}
+
+.settings-form textarea {
+  width: 100%;
+  min-height: 5.6rem;
+  padding: 0.65rem 3.6rem 0.65rem 0.8rem;
+  border-radius: 0.7rem;
+  border: 1px solid var(--line-divider);
+  background: color-mix(in oklab, var(--btn-regular-bg) 45%, var(--card-bg));
+  color: var(--text-1);
+  font-size: 14px;
+  line-height: 1.75;
+  resize: vertical;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s;
+}
+
+.settings-form textarea:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+  background: var(--card-bg);
+}
+
+.settings-form textarea::placeholder {
+  color: var(--text-4);
+}
+
+.textarea-counter {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+}
+
+.textarea-counter .counter {
+  top: 0.65rem;
+}
+
+.settings-form .compose-actions {
+  margin-top: 0.2rem;
+}
+
+/* ----- 移动端适配 ----- */
+@media (max-width: 640px) {
+  .editor-tools {
+    gap: 0.3rem;
+  }
+
+  .editor-tool-btn {
+    padding: 0 0.45rem;
+  }
+
+  .editor-tool-btn span {
+    display: none;
+  }
+
+  .poll-card {
+    padding: 0.75rem 0.7rem 0.8rem;
+  }
+
+  .poll-foot {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .settings-profile {
+    flex-wrap: wrap;
+  }
+
+  .settings-form .compose-actions {
+    justify-content: flex-end;
+  }
+
+  .article-signature {
+    flex-wrap: wrap;
+  }
+
+  .follow-btn {
+    margin-left: 0;
+  }
+
+  .user-joined {
+    margin-left: 0;
+  }
+}

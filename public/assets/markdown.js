@@ -72,8 +72,23 @@ function isListItem(line) {
   return /^\s{0,3}([-*+]|\d+\.)\s+/.test(line)
 }
 
+// 未解锁的“回复可见”占位卡（服务端会把隐藏块替换为该标记）
+const HIDE_LOCK_SVG =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'
+const HIDE_OPEN_SVG =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>'
+
 export function renderMarkdown(src) {
   let text = String(src ?? '').replace(/\r\n?/g, '\n')
+
+  // 回复可见内容块：[hide]...[/hide]（支持 [hide=0] 之类带参数的写法）
+  const hideBlocks = []
+  text = text.replace(/\[hide(?:=[^\]]*)?\]([\s\S]*?)\[\/hide\]/gi, (_, inner) => {
+    const idx = hideBlocks.length
+    hideBlocks.push(String(inner).trim())
+    return `\n\n\u0000HIDE${idx}\u0000\n\n`
+  })
+
   const codeBlocks = []
 
   // 围栏代码块（要求独占一行的开始与结束，避免误伤行内内容）
@@ -126,6 +141,26 @@ export function renderMarkdown(src) {
     if (codeMatch) {
       flushAll()
       out.push(codeBlocks[Number(codeMatch[1])] || '')
+      continue
+    }
+
+    // 回复可见内容块（已解锁时渲染）
+    const hideMatch = line.match(/^\u0000HIDE(\d+)\u0000$/)
+    if (hideMatch) {
+      flushAll()
+      const inner = hideBlocks[Number(hideMatch[1])] || ''
+      out.push(
+        `<div class="hide-box"><div class="hide-box-head">${HIDE_OPEN_SVG}<span>回复可见内容</span></div><div class="hide-box-body">${inner ? renderMarkdown(inner) : ''}</div></div>`
+      )
+      continue
+    }
+
+    // 回复可见内容块（未解锁时的占位卡）
+    if (line.trim() === '[[HIDE_LOCKED]]') {
+      flushAll()
+      out.push(
+        `<div class="hide-locked"><span class="hide-locked-icon">${HIDE_LOCK_SVG}</span><div class="hide-locked-text"><b>回复后可见</b><p>本段内容需要回复本帖后查看，回复后刷新页面即可解锁。</p></div></div>`
+      )
       continue
     }
 

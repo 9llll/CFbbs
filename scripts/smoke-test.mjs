@@ -430,6 +430,220 @@ section('管理后台 / 趋势 / 筛选与批量 / 回复管理 / 重置密码')
   check('测试账号已从用户列表移除', goneC.data.total === 0)
 }
 
+/* ---------------- v1.3 互动增强 ---------------- */
+section('互动增强 / 投票 / 回复可见')
+let idD = 0
+let testUserD = ''
+let pollCleanup = null
+{
+  const pollT = await req('/api/threads/4')
+  const poll = pollT.data.thread.poll
+  check('投票主题返回 poll 数据（5 选项 / 8 人参与）', !!poll && poll.is_multi === false && poll.options.length === 5 && poll.total_voters === 8 && poll.total_votes === 8)
+  check('未登录查看投票：my_votes 为空', Array.isArray(poll.my_votes) && poll.my_votes.length === 0)
+
+  const voteNoAuth = await req('/api/threads/4/vote', { method: 'POST', body: { option_ids: [poll.options[0].id] } })
+  check('未登录投票 401', voteNoAuth.status === 401)
+
+  testUserD = `测试丁${stamp}`
+  const regD = await req('/api/auth/register', { method: 'POST', body: { username: testUserD, password: testPass } })
+  check('注册互动测试用户成功', regD.status === 201 && regD.cookie.startsWith('xy_sid='))
+  const cookieD = regD.cookie
+  idD = regD.data.user.id
+
+  // 单选投票、改投与参数校验
+  const optEdge = poll.options[0].id
+  const optChrome = poll.options[1].id
+  const v1 = await req('/api/threads/4/vote', { method: 'POST', cookie: cookieD, body: { option_ids: [optEdge] } })
+  check(
+    '单选投票成功并计入',
+    v1.status === 200 && v1.data.poll.my_votes.includes(optEdge) && v1.data.poll.total_voters === 9 && v1.data.poll.options.find((o) => o.id === optEdge).votes === 1
+  )
+  const v2 = await req('/api/threads/4/vote', { method: 'POST', cookie: cookieD, body: { option_ids: [optChrome] } })
+  check(
+    '单选改投：旧票被替换',
+    v2.data.poll.my_votes.length === 1 &&
+      v2.data.poll.my_votes[0] === optChrome &&
+      v2.data.poll.options.find((o) => o.id === optEdge).votes === 0 &&
+      v2.data.poll.options.find((o) => o.id === optChrome).votes === 5 &&
+      v2.data.poll.total_voters === 9
+  )
+  const vBad = await req('/api/threads/4/vote', { method: 'POST', cookie: cookieD, body: { option_ids: [optEdge, optChrome] } })
+  check('单选提交多个选项被拒绝 400', vBad.status === 400)
+  const vBad2 = await req('/api/threads/4/vote', { method: 'POST', cookie: cookieD, body: { option_ids: [99999] } })
+  check('不存在的选项被拒绝 400', vBad2.status === 400)
+  const vEmpty = await req('/api/threads/4/vote', { method: 'POST', cookie: cookieD, body: { option_ids: [] } })
+  check('空选项被拒绝 400', vEmpty.status === 400)
+  const t1c = await req('/api/threads/1/vote', { method: 'POST', cookie: cookieD, body: { option_ids: [1] } })
+  check('对没有投票的主题投票 404', t1c.status === 404)
+
+  // 创建投票的校验
+  const pShort = await req('/api/threads', { method: 'POST', cookie: cookieD, body: { board: 'chat', title: '【冒烟测试】投票校验', content: '正文内容', poll: { options: ['唯一选项'] } } })
+  check('投票仅 1 个选项被拒绝 400', pShort.status === 400)
+  const pDup = await req('/api/threads', { method: 'POST', cookie: cookieD, body: { board: 'chat', title: '【冒烟测试】投票校验', content: '正文内容', poll: { options: ['A', 'A'] } } })
+  check('投票选项重复被拒绝 400', pDup.status === 400)
+  const pMany = await req('/api/threads', {
+    method: 'POST',
+    cookie: cookieD,
+    body: { board: 'chat', title: '【冒烟测试】投票校验', content: '正文内容', poll: { options: Array.from({ length: 9 }, (_, i) => '选项' + (i + 1)) } },
+  })
+  check('投票超过 8 个选项被拒绝 400', pMany.status === 400)
+
+  // 多选投票
+  const createdPoll = await req('/api/threads', {
+    method: 'POST',
+    cookie: cookieD,
+    body: { board: 'chat', title: '【冒烟测试】多选投票主题', content: '欢迎投票', poll: { multi: true, options: ['甲', '乙', '丙'] } },
+  })
+  check('创建多选投票主题成功 201', createdPoll.status === 201)
+  const tpid = createdPoll.data.id
+  const tp = await req(`/api/threads/${tpid}`, { cookie: cookieD })
+  const mp = tp.data.thread.poll
+  check('多选投票初始化正确', !!mp && mp.is_multi === true && mp.options.length === 3 && mp.total_voters === 0 && mp.options.every((o) => o.votes === 0))
+  const mv1 = await req(`/api/threads/${tpid}/vote`, { method: 'POST', cookie: cookieD, body: { option_ids: [mp.options[0].id, mp.options[1].id] } })
+  check('多选投票可同时选 2 项', mv1.status === 200 && mv1.data.poll.my_votes.length === 2 && mv1.data.poll.total_voters === 1 && mv1.data.poll.total_votes === 2)
+  const mv2 = await req(`/api/threads/${tpid}/vote`, { method: 'POST', cookie: cookieD, body: { option_ids: [mp.options[2].id] } })
+  check('多选重新提交会覆盖旧选择', mv2.data.poll.my_votes.length === 1 && mv2.data.poll.my_votes[0] === mp.options[2].id && mv2.data.poll.total_votes === 1)
+  const listPoll = await req('/api/threads?limit=24')
+  check(
+    '列表项带有投票标记 has_poll',
+    listPoll.data.items.some((t) => t.id === tpid && t.has_poll === true) &&
+      listPoll.data.items.some((t) => t.id === 4 && t.has_poll === true) &&
+      listPoll.data.items.some((t) => t.id === 1 && t.has_poll === false)
+  )
+  pollCleanup = { tpid, cookieD }
+
+  // 回复可见
+  const guestHidden = await req('/api/threads/24')
+  check(
+    '未回复访客：隐藏内容被服务端掩码',
+    guestHidden.data.thread.has_hidden === true && guestHidden.data.thread.hidden_locked === true && guestHidden.data.thread.content.includes('[[HIDE_LOCKED]]') && !guestHidden.data.thread.content.includes('xianyu')
+  )
+  const unlockBefore = await req('/api/threads/24', { cookie: cookieD })
+  check('已登录未回复：仍为锁定状态', unlockBefore.data.thread.hidden_locked === true && !unlockBefore.data.thread.content.includes('xianyu'))
+  const hiddenAuthor = await req('/api/threads/24', { cookie: adminCookie })
+  check('作者 / 管理员直接可见隐藏内容', hiddenAuthor.data.thread.hidden_locked === false && hiddenAuthor.data.thread.content.includes('[hide]') && hiddenAuthor.data.thread.content.includes('xianyu'))
+  const replyUnlock = await req('/api/threads/24/replies', { method: 'POST', cookie: cookieD, body: { content: '回复解锁隐藏内容' } })
+  check('回复隐藏主题成功', replyUnlock.status === 201)
+  const unlockAfter = await req('/api/threads/24', { cookie: cookieD })
+  check('回复后隐藏内容自动解锁', unlockAfter.data.thread.hidden_locked === false && unlockAfter.data.thread.content.includes('xianyu') && unlockAfter.data.thread.has_hidden === true)
+  const guestAgain = await req('/api/threads/24')
+  check('其他访客仍处于锁定状态', guestAgain.data.thread.hidden_locked === true && !guestAgain.data.thread.content.includes('xianyu'))
+  const hiddenReplyDel = await req(`/api/replies/${replyUnlock.data.reply.id}`, { method: 'DELETE', cookie: cookieD })
+  const lockedAgain = await req('/api/threads/24', { cookie: cookieD })
+  check('删除解锁回复后重新锁定', hiddenReplyDel.status === 200 && lockedAgain.data.thread.hidden_locked === true)
+
+  // 收藏
+  const favNoAuth = await req('/api/threads/3/favorite', { method: 'POST' })
+  check('未登录收藏 401', favNoAuth.status === 401)
+  const fav1 = await req('/api/threads/3/favorite', { method: 'POST', cookie: cookieD })
+  check('收藏主题成功并返回收藏数', fav1.status === 200 && fav1.data.favorited === true && fav1.data.favorites_count === 1)
+  const favThread = await req('/api/threads/3', { cookie: cookieD })
+  check('主题详情返回 favorited 与收藏数', favThread.data.thread.favorited === true && favThread.data.thread.favorites_count === 1)
+  const favGuest = await req('/api/threads/3')
+  check('未登录查看主题：favorited 为 false', favGuest.data.thread.favorited === false)
+  const myFavs = await req('/api/me/favorites', { cookie: cookieD })
+  check('我的收藏列表包含刚收藏的主题', myFavs.status === 200 && myFavs.data.total === 1 && myFavs.data.items[0].id === 3)
+  const myFavsNoAuth = await req('/api/me/favorites')
+  check('未登录访问我的收藏 401', myFavsNoAuth.status === 401)
+  const fav2 = await req('/api/threads/3/favorite', { method: 'POST', cookie: cookieD })
+  const myFavs2 = await req('/api/me/favorites', { cookie: cookieD })
+  check('再次收藏取消并移出列表', fav2.data.favorited === false && fav2.data.favorites_count === 0 && myFavs2.data.total === 0)
+
+  // 关注
+  const uLinshen = encodeURIComponent('林深')
+  const followNoAuth = await req(`/api/users/${uLinshen}/follow`, { method: 'POST' })
+  check('未登录关注 401', followNoAuth.status === 401)
+  const followSelf = await req(`/api/users/${encodeURIComponent(testUserD)}/follow`, { method: 'POST', cookie: cookieD })
+  check('不能关注自己 400', followSelf.status === 400)
+  const follow1 = await req(`/api/users/${uLinshen}/follow`, { method: 'POST', cookie: cookieD })
+  check('关注用户成功并返回粉丝数', follow1.status === 200 && follow1.data.following === true && follow1.data.followers === 4)
+  const uPage = await req(`/api/users/${uLinshen}`, { cookie: cookieD })
+  check('用户主页返回关注状态与粉丝/关注数', uPage.data.user.following === true && uPage.data.user.stats.followers === 4 && uPage.data.user.stats.following === 1)
+  const uPageGuest = await req(`/api/users/${uLinshen}`)
+  check('未登录查看用户主页 following 为 false', uPageGuest.data.user.following === false)
+  const follow2 = await req(`/api/users/${uLinshen}/follow`, { method: 'POST', cookie: cookieD })
+  check('再次关注取消关注', follow2.data.following === false && follow2.data.followers === 3)
+  const follow404 = await req('/api/users/no_such_user_xyz/follow', { method: 'POST', cookie: cookieD })
+  check('关注不存在的用户 404', follow404.status === 404)
+
+  // 签名档
+  const sigPatch = await req('/api/auth/me', { method: 'PATCH', cookie: cookieD, body: { bio: '互动测试员', signature: '签名档测试内容' } })
+  check('更新简介与签名档成功', sigPatch.status === 200 && sigPatch.data.user.signature === '签名档测试内容' && sigPatch.data.user.bio === '互动测试员')
+  const meD = await req('/api/auth/me', { cookie: cookieD })
+  check('me 返回签名档', meD.data.user.signature === '签名档测试内容')
+  const replyD = await req('/api/threads/1/replies', { method: 'POST', cookie: cookieD, body: { content: '带签名的回复' } })
+  check('回复返回作者签名档', replyD.status === 201 && replyD.data.reply.author.signature === '签名档测试内容')
+  const t1sig = await req('/api/threads/1')
+  const rd = t1sig.data.replies.find((r) => r.id === replyD.data.reply.id)
+  check('主题详情回复包含签名档', !!rd && rd.author.signature === '签名档测试内容')
+  const longSig = await req('/api/auth/me', { method: 'PATCH', cookie: cookieD, body: { signature: '长'.repeat(200) } })
+  check('超长签名档被裁剪到 80 字', longSig.status === 200 && longSig.data.user.signature.length === 80)
+  await req('/api/auth/me', { method: 'PATCH', cookie: cookieD, body: { signature: '签名档测试内容' } })
+  const delReplyD = await req(`/api/replies/${replyD.data.reply.id}`, { method: 'DELETE', cookie: cookieD })
+  check('清理带签名的回复', delReplyD.status === 200)
+}
+
+section('管理后台 / 封禁（小黑屋）')
+{
+  const cookieD = pollCleanup.cookieD
+  const banNoAuth = await req(`/api/admin/users/${idD}/ban`, { method: 'POST', body: { days: 1, reason: 'x' } })
+  check('未登录封禁 401', banNoAuth.status === 401)
+  const ovBefore = await req('/api/admin/overview', { cookie: adminCookie })
+  check('概览返回封禁人数（初始 0）', ovBefore.data.stats.bannedUsers === 0)
+
+  const banSelf = await req('/api/admin/users/1/ban', { method: 'POST', cookie: adminCookie, body: { days: 1 } })
+  check('不能封禁自己 400', banSelf.status === 400)
+  const badDays = await req(`/api/admin/users/${idD}/ban`, { method: 'POST', cookie: adminCookie, body: { days: -1 } })
+  check('非法封禁时长被拒绝 400', badDays.status === 400)
+  const ban404 = await req('/api/admin/users/99999/ban', { method: 'POST', cookie: adminCookie, body: { days: 1 } })
+  check('封禁不存在的用户 404', ban404.status === 404)
+
+  // 管理员账号不可被封禁
+  await req(`/api/admin/users/${idD}`, { method: 'PATCH', cookie: adminCookie, body: { role: 'admin' } })
+  const banAdminTarget = await req(`/api/admin/users/${idD}/ban`, { method: 'POST', cookie: adminCookie, body: { days: 1 } })
+  check('不能封禁管理员账号 400', banAdminTarget.status === 400)
+  const demoteD = await req(`/api/admin/users/${idD}`, { method: 'PATCH', cookie: adminCookie, body: { role: 'user' } })
+  check('还原测试用户为普通用户', demoteD.status === 200)
+
+  const nowSec = Math.floor(Date.now() / 1000)
+  const ban1 = await req(`/api/admin/users/${idD}/ban`, { method: 'POST', cookie: adminCookie, body: { days: 7, reason: '刷屏测试' } })
+  check('封禁用户成功（7 天）', ban1.status === 200 && ban1.data.ok === true && ban1.data.user.banned_until > nowSec + 6 * 86400 && ban1.data.user.banned_until <= nowSec + 8 * 86400)
+  const meDAfterBan = await req('/api/auth/me', { cookie: cookieD })
+  check('封禁后旧会话立即失效', meDAfterBan.data.user === null)
+  const loginD = await req('/api/auth/login', { method: 'POST', body: { username: testUserD, password: testPass } })
+  check('被封禁用户登录被拒绝 403 且提示原因', loginD.status === 403 && String(loginD.data.error).includes('封禁') && String(loginD.data.error).includes('刷屏测试'))
+  const postD = await req('/api/threads', { method: 'POST', cookie: cookieD, body: { board: 'chat', title: '封禁后发帖测试', content: '正文内容' } })
+  check('被封禁用户无法发帖 401', postD.status === 401)
+  const bans = await req('/api/admin/users?filter=banned', { cookie: adminCookie })
+  check(
+    '后台封禁筛选：1 位且信息完整',
+    bans.status === 200 && bans.data.total === 1 && bans.data.items[0].id === idD && bans.data.items[0].banned === true && bans.data.items[0].ban_reason === '刷屏测试' && bans.data.counts?.banned === 1
+  )
+  const ovBan = await req('/api/admin/overview', { cookie: adminCookie })
+  check('概览统计包含封禁人数', ovBan.data.stats.bannedUsers === 1)
+  const uBanPage = await req(`/api/users/${encodeURIComponent(testUserD)}`)
+  check('被封禁用户主页展示封禁信息', uBanPage.data.user.banned === true && uBanPage.data.user.ban_reason === '刷屏测试')
+
+  const unban1 = await req(`/api/admin/users/${idD}/unban`, { method: 'POST', cookie: adminCookie })
+  check('解除封禁成功', unban1.status === 200 && unban1.data.user.banned_until === 0)
+  const loginD2 = await req('/api/auth/login', { method: 'POST', body: { username: testUserD, password: testPass } })
+  check('解封后可以重新登录', loginD2.status === 200 && loginD2.data.user.username === testUserD)
+  const banPerm = await req(`/api/admin/users/${idD}/ban`, { method: 'POST', cookie: adminCookie, body: { days: 0, reason: '' } })
+  check('永久封禁（默认原因）', banPerm.status === 200 && banPerm.data.user.banned_until === -1 && banPerm.data.user.ban_reason === '违反社区规则')
+  const unban2 = await req(`/api/admin/users/${idD}/unban`, { method: 'POST', cookie: adminCookie })
+  check('再次解除封禁成功', unban2.status === 200)
+
+  // 清理：删多选投票主题 + 删测试用户 D（其投票记录随之清理）
+  const delPoll = await req(`/api/threads/${pollCleanup.tpid}`, { method: 'DELETE', cookie: adminCookie })
+  check('删除多选投票主题成功', delPoll.status === 200)
+  const pollGone = await req(`/api/threads/${pollCleanup.tpid}/vote`, { method: 'POST', cookie: adminCookie, body: { option_ids: [1] } })
+  check('已删主题的投票接口 404', pollGone.status === 404)
+  const delD = await req(`/api/admin/users/${idD}`, { method: 'DELETE', cookie: adminCookie })
+  check('清理互动测试用户成功', delD.status === 200)
+  const pollRestored = await req('/api/threads/4')
+  check('清理后投票主题恢复 8 人参与', pollRestored.data.thread.poll.total_voters === 8 && pollRestored.data.thread.poll.total_votes === 8)
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`)
 if (fail) {
   console.log('失败项：')

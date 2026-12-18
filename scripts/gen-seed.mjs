@@ -60,16 +60,16 @@ const sections = [
 /* 用户                                                                */
 /* ------------------------------------------------------------------ */
 const users = [
-  { username: '羡鱼', role: 'admin', color: '#3b82f6', bio: '夫唯不争，故天下莫能与之争。', password: ADMIN_PASSWORD },
-  { username: '林深', color: '#10b981', bio: '前端划水选手，Astro 爱好者。', password: DEMO_PASSWORD },
-  { username: '晚风', color: '#f59e0b', bio: '白天写业务代码，晚上折腾服务器。', password: DEMO_PASSWORD },
-  { username: '阿澈', color: '#8b5cf6', bio: 'Cloudflare 全家桶重度用户。', password: DEMO_PASSWORD },
-  { username: '橘子汽水', color: '#ec4899', bio: '资源收集癖，看到好东西就想分享。', password: DEMO_PASSWORD },
-  { username: '木子', color: '#14b8a6', bio: 'Typecho 老用户，主题折腾十年。', password: DEMO_PASSWORD },
-  { username: 'Kevin', color: '#f97316', bio: 'Full-stack developer / 独立开发者。', password: DEMO_PASSWORD },
-  { username: '小鹿', color: '#06b6d4', bio: '视觉传达在读，喜欢干净的界面。', password: DEMO_PASSWORD },
-  { username: '云帆', color: '#6366f1', bio: '运维工程师，专注省钱与自动化。', password: DEMO_PASSWORD },
-  { username: '半夏', color: '#ef4444', bio: '运营新人，技术是业余爱好。', password: DEMO_PASSWORD },
+  { username: '羡鱼', role: 'admin', color: '#3b82f6', bio: '夫唯不争，故天下莫能与之争。', signature: '但行好事，莫问前程。', password: ADMIN_PASSWORD },
+  { username: '林深', color: '#10b981', bio: '前端划水选手，Astro 爱好者。', signature: 'Astro / Cloudflare Pages 折腾中，博客缓慢更新。', password: DEMO_PASSWORD },
+  { username: '晚风', color: '#f59e0b', bio: '白天写业务代码，晚上折腾服务器。', signature: '服务器只是手段，早睡才是目的。', password: DEMO_PASSWORD },
+  { username: '阿澈', color: '#8b5cf6', bio: 'Cloudflare 全家桶重度用户。', signature: '', password: DEMO_PASSWORD },
+  { username: '橘子汽水', color: '#ec4899', bio: '资源收集癖，看到好东西就想分享。', signature: '收藏了就等于学会了。', password: DEMO_PASSWORD },
+  { username: '木子', color: '#14b8a6', bio: 'Typecho 老用户，主题折腾十年。', signature: 'Typecho 主题与插件，用爱发电。', password: DEMO_PASSWORD },
+  { username: 'Kevin', color: '#f97316', bio: 'Full-stack developer / 独立开发者。', signature: '', password: DEMO_PASSWORD },
+  { username: '小鹿', color: '#06b6d4', bio: '视觉传达在读，喜欢干净的界面。', signature: '少即是多，留白也是设计。', password: DEMO_PASSWORD },
+  { username: '云帆', color: '#6366f1', bio: '运维工程师，专注省钱与自动化。', signature: '', password: DEMO_PASSWORD },
+  { username: '半夏', color: '#ef4444', bio: '运营新人，技术是业余爱好。', signature: '', password: DEMO_PASSWORD },
 ]
 
 /* ------------------------------------------------------------------ */
@@ -177,6 +177,11 @@ const threads = [
 - Arc 或其他
 
 顺便说说理由，我最近在纠结要不要试试 Firefox 的分屏功能。`,
+    poll: {
+      multi: false,
+      options: ['Edge', 'Chrome', 'Firefox', 'Arc', '其他 / 都用'],
+      votes: { 晚风: 1, 阿澈: 3, 橘子汽水: 2, 木子: 1, Kevin: 1, 小鹿: 3, 云帆: 1, 半夏: 2 },
+    },
     replies: [
       { by: '晚风', text: '主力 Chrome，工作电脑用 Edge，公司策略装不了别的。' },
       { by: '阿澈', text: 'Arc，用了就回不去了，侧边栏标签页太舒服。', likes: ['小鹿'] },
@@ -639,7 +644,16 @@ add_filter('the_content', 'your_paywall_filter', 12)
 - **轻量型**：只保留核心功能，适合做内容
 - **资源下载型**：围绕下载链接、演示图和付费做设计
 
-后续会把用过的主题逐一补上优缺点和适用场景。也欢迎大家在回复里推荐自己用过的，我整理到主楼里。`,
+后续会把用过的主题逐一补上优缺点和适用场景。也欢迎大家在回复里推荐自己用过的，我整理到主楼里。
+
+## 整理好的清单与下载
+[hide]
+- 主题合集仓库（持续更新）：https://github.com/9llll/Xy-blog
+- 选型对比表：按维护频率、功能、性能三个维度打分
+- 本地部署笔记：Pages + D1 一套跑通只要半小时
+
+下载压缩包解压密码：\`xianyu\`
+[/hide]`,
     replies: [
       { by: '木子', text: '补充一点：资源站一定要有失效链接反馈机制，不然维护成本很高。', likes: ['羡鱼'] },
       { by: '阿澈', text: '性能那块深有体会，有的主题首屏加载几十个外部请求。' },
@@ -787,6 +801,35 @@ SELECT * FROM threads ORDER BY created_at DESC LIMIT 12 OFFSET 0
 ]
 
 /* ------------------------------------------------------------------ */
+/* 关注 / 收藏                                                         */
+/* ------------------------------------------------------------------ */
+// [关注者, 被关注者]
+const follows = [
+  ['林深', '羡鱼'],
+  ['晚风', '林深'],
+  ['阿澈', '云帆'],
+  ['小鹿', '羡鱼'],
+  ['半夏', '林深'],
+  ['橘子汽水', '小鹿'],
+  ['木子', '羡鱼'],
+  ['羡鱼', '林深'],
+  ['云帆', '阿澈'],
+]
+// [收藏者, 主题序号（与 threads 数组顺序一致，从 1 开始）]
+const favorites = [
+  ['林深', 1],
+  ['林深', 9],
+  ['林深', 15],
+  ['晚风', 4],
+  ['晚风', 12],
+  ['阿澈', 15],
+  ['半夏', 27],
+  ['橘子汽水', 24],
+  ['小鹿', 1],
+  ['木子', 20],
+]
+
+/* ------------------------------------------------------------------ */
 /* 生成 SQL                                                            */
 /* ------------------------------------------------------------------ */
 const q = (v) => (v === null || v === undefined ? 'NULL' : `'${String(v).replaceAll("'", "''")}'`)
@@ -795,6 +838,11 @@ const int = (v) => String(Math.trunc(Number(v)))
 const out = []
 out.push('-- 本文件由 scripts/gen-seed.mjs 自动生成，请勿手工修改。')
 out.push('-- 生成时间戳：' + NOW)
+out.push('DELETE FROM poll_votes;')
+out.push('DELETE FROM poll_options;')
+out.push('DELETE FROM polls;')
+out.push('DELETE FROM favorites;')
+out.push('DELETE FROM follows;')
 out.push('DELETE FROM likes;')
 out.push('DELETE FROM replies;')
 out.push('DELETE FROM thread_tags;')
@@ -803,7 +851,7 @@ out.push('DELETE FROM boards;')
 out.push('DELETE FROM sections;')
 out.push('DELETE FROM sessions;')
 out.push('DELETE FROM users;')
-out.push("DELETE FROM sqlite_sequence WHERE name IN ('users','sections','boards','threads','replies');")
+out.push("DELETE FROM sqlite_sequence WHERE name IN ('users','sections','boards','threads','replies','poll_options','poll_votes');")
 out.push('')
 
 const userId = new Map()
@@ -818,7 +866,7 @@ users.forEach((u, i) => {
   const created = NOW - (400 - i * 17) * 86400
   const seen = NOW - (i + 1) * 137
   out.push(
-    `INSERT INTO users (id, username, password_hash, bio, role, color, created_at, last_seen_at) VALUES (${id}, ${q(u.username)}, ${q(hashPassword(u.password))}, ${q(u.bio)}, ${q(u.role || 'user')}, ${q(u.color)}, ${int(created)}, ${int(seen)});`
+    `INSERT INTO users (id, username, password_hash, bio, signature, role, color, created_at, last_seen_at) VALUES (${id}, ${q(u.username)}, ${q(hashPassword(u.password))}, ${q(u.bio)}, ${q(u.signature || '')}, ${q(u.role || 'user')}, ${q(u.color)}, ${int(created)}, ${int(seen)});`
   )
 })
 out.push('')
@@ -841,9 +889,11 @@ out.push('')
 out.push('-- 主题、标签、回复、点赞')
 let replySeq = 0
 let likeSeq = 0
+let pollOptionSeq = 0
+let pollVoteSeq = 0
 const likeRows = []
 const replyLikeRows = []
-const stats = { threads: 0, replies: 0, likes: 0 }
+const stats = { threads: 0, replies: 0, likes: 0, polls: 0, pollVotes: 0 }
 
 threads.forEach((t, ti) => {
   const id = ti + 1
@@ -864,6 +914,32 @@ threads.forEach((t, ti) => {
     `INSERT INTO threads (id, board_id, user_id, title, content, cover, tags, is_pinned, is_essence, is_locked, views, likes, replies_count, created_at, last_reply_at) VALUES (${id}, ${bid}, ${uid}, ${q(t.title)}, ${q(t.content)}, NULL, ${q(JSON.stringify(tags))}, ${t.pinned ? 1 : 0}, ${t.essence ? 1 : 0}, ${t.locked ? 1 : 0}, ${int(t.views || 0)}, ${int(threadLikes.length)}, ${int(n)}, ${int(created)}, ${int(lastReply)});`
   )
   tags.forEach((tag) => out.push(`INSERT INTO thread_tags (thread_id, tag) VALUES (${id}, ${q(tag)});`))
+
+  // 投票（可选）
+  if (t.poll) {
+    const optionIds = []
+    out.push(`INSERT INTO polls (thread_id, is_multi, created_at) VALUES (${id}, ${t.poll.multi ? 1 : 0}, ${int(created)});`)
+    t.poll.options.forEach((text, oi) => {
+      pollOptionSeq += 1
+      optionIds.push(pollOptionSeq)
+      out.push(`INSERT INTO poll_options (id, thread_id, text, sort) VALUES (${pollOptionSeq}, ${id}, ${q(text)}, ${oi + 1});`)
+    })
+    const votes = t.poll.votes || {}
+    let vi = 0
+    Object.entries(votes).forEach(([uname, oi]) => {
+      const vu = userId.get(uname)
+      if (!vu) throw new Error('未知投票用户: ' + uname)
+      if (optionIds[oi] === undefined) throw new Error('投票选项下标越界: ' + oi)
+      pollVoteSeq += 1
+      vi += 1
+      out.push(
+        `INSERT INTO poll_votes (id, thread_id, option_id, user_id, created_at) VALUES (${pollVoteSeq}, ${id}, ${optionIds[oi]}, ${vu}, ${int(created + 1800 * vi)});`
+      )
+      stats.pollVotes += 1
+    })
+    stats.polls += 1
+  }
+
   threadLikes.forEach((uname) => {
     const lu = userId.get(uname)
     if (!lu) throw new Error('未知点赞用户: ' + uname)
@@ -898,9 +974,24 @@ for (let i = 0; i < allLikes.length; i += 40) {
 }
 out.push('')
 
+out.push('-- 关注与收藏')
+follows.forEach(([a, b], i) => {
+  const fa = userId.get(a)
+  const fb = userId.get(b)
+  if (!fa || !fb) throw new Error('未知关注用户: ' + a + ' / ' + b)
+  out.push(`INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (${fa}, ${fb}, ${int(NOW - (60 - i) * 3600)});`)
+})
+favorites.forEach(([a, tid], i) => {
+  const fu = userId.get(a)
+  if (!fu) throw new Error('未知收藏用户: ' + a)
+  if (tid < 1 || tid > threads.length) throw new Error('收藏主题序号越界: ' + tid)
+  out.push(`INSERT OR IGNORE INTO favorites (user_id, thread_id, created_at) VALUES (${fu}, ${tid}, ${int(NOW - (40 - i) * 1800)});`)
+})
+out.push('')
+
 writeFileSync(join(ROOT, 'db', 'seed.sql'), out.join('\n') + '\n', 'utf8')
 
 const kb = (Buffer.byteLength(out.join('\n')) / 1024).toFixed(1)
-console.log(`seed.sql 已生成：${stats.threads} 主题 / ${stats.replies} 回复 / ${allLikes.length} 点赞 / ${kb} KB`)
+console.log(`seed.sql 已生成：${stats.threads} 主题 / ${stats.replies} 回复 / ${allLikes.length} 点赞 / ${stats.polls} 投票（${stats.pollVotes} 票） / ${follows.length} 关注 / ${favorites.length} 收藏 / ${kb} KB`)
 console.log(`管理员账号：羡鱼 / ${ADMIN_PASSWORD}`)
 console.log(`演示用户密码：${DEMO_PASSWORD}（${users.filter((u) => u.role !== 'admin').map((u) => u.username).join('、')}）`)

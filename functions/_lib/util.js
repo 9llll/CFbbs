@@ -100,6 +100,7 @@ export function rowToListItem(r) {
     is_pinned: !!r.is_pinned,
     is_essence: !!r.is_essence,
     is_locked: !!r.is_locked,
+    has_poll: !!r.has_poll,
     views: r.views,
     likes: r.likes,
     replies_count: r.replies_count,
@@ -118,6 +119,7 @@ export function rowToListItem(r) {
 
 export const THREAD_LIST_SELECT = `
   SELECT t.id, t.title, t.content, t.cover, t.tags, t.is_pinned, t.is_essence, t.is_locked,
+         EXISTS (SELECT 1 FROM polls p WHERE p.thread_id = t.id) AS has_poll,
          t.views, t.likes, t.replies_count, t.created_at, t.last_reply_at,
          b.name AS board_name, b.slug AS board_slug, b.color AS board_color, b.icon AS board_icon,
          s.name AS section_name, s.slug AS section_slug, s.color AS section_color,
