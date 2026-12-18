@@ -1,0 +1,15 @@
+{
+  "name": "cfbbs",
+  "version": "1.0.0",
+  "private": true,
+  "description": "羡鱼社区 — 基于 Cloudflare Pages Functions + D1 的轻量论坛，UI 布局参考 www.3x3.top",
+  "type": "module",
+  "scripts": {
+    "seed:gen": "node scripts/gen-seed.mjs",
+    "db:local": "npx wrangler d1 execute cfbbs-db --local --file=db/schema.sql && npx wrangler d1 execute cfbbs-db --local --file=db/seed.sql",
+    "db:remote": "npx wrangler d1 execute cfbbs-db --remote --file=db/schema.sql && npx wrangler d1 execute cfbbs-db --remote --file=db/seed.sql",
+    "password": "node scripts/set-password.mjs",
+    "dev": "npx wrangler pages dev public --port 8788 --ip 127.0.0.1",
+    "deploy": "npx wrangler pages deploy public --project-name cfbbs --branch main"
+  }
+}

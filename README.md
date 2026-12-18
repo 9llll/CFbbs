@@ -1,0 +1,146 @@
+# 羡鱼社区 · CFbbs
+
+一个部署在 **Cloudflare Pages + D1** 上的轻量论坛。前端是无构建的纯静态 SPA，后端是 Pages Functions（单一路由），数据存放在 D1（SQLite）。界面布局参考 [www.3x3.top](https://www.3x3.top/) 的 Fuwari 风格：悬浮圆角导航栏、三栏布局（分区导航 / 主题卡片流 / 个人信息栏）、蓝白配色并支持深色模式。
+
+- 线上地址：<https://cfbbs-ada.pages.dev>
+- 源码仓库：<https://github.com/9llll/CFbbs>
+- Cloudflare Pages 项目：`cfbbs`（生产分支 `main`）
+- D1 数据库：`cfbbs-db`（绑定名 `DB`，区域 APAC）
+
+## 功能
+
+**浏览**
+- 首页主题卡片流：最新 / 热门 / 精华三种排序，分页；卡片封面为程序按版块配色生成的渐变图案（可选填写自定义封面 URL）
+- 左侧「社区分区」：4 个分区、13 个版块，带主题数量；支持按分区 / 版块 / 标签筛选
+- 右侧栏：站点资料卡（主题 / 会员 / 回复统计）、快捷入口（最新 / 热门 / 发帖 / 我的）、热门标签（可展开）、主题页显示作者卡 + 热门主题
+- 主题详情：Markdown 渲染（标题、列表、表格、引用、代码块 + 复制按钮、图片、链接、@提及）、置顶 / 精华 / 锁定标记、浏览量、点赞、复制链接
+- 回复楼层（#1、#2…）、引用回复、回复点赞、楼主标识、管理员标识
+- 全局搜索（标题 + 正文）、用户主页（资料、主题、最近回复）
+- RSS（`/feed.xml`）、站点地图（`/sitemap.xml`）、`robots.txt`，页面标题随路由变化
+
+**账号与发帖**
+- 注册 / 登录 / 退出，HttpOnly + SameSite=Lax 会话 Cookie（30 天），PBKDF2-SHA256（100000 次迭代）密码哈希
+- 发布主题：选择版块、标题（4–80 字）、正文（Markdown，支持编辑 / 预览切换）、标签（最多 5 个）、可选封面链接
+- 编辑个人简介
+- 删除自己的主题 / 回复（管理员可删任意内容）；管理员可置顶、加精、锁定主题
+
+**安全**
+- 所有 SQL 使用参数绑定；LIKE 查询转义通配符
+- 输出统一 HTML 转义；Markdown 使用自研安全渲染器（先转义再加白名单标签，不透传原始 HTML，链接仅允许 `http(s)://` 与站内 `/` 路径）
+- 写操作校验同源 `Origin`，跨站请求返回 403
+- 会话令牌只存 SHA-256 摘要，Cookie 在 HTTPS 下自动带 `Secure`
+
+## 默认账号（首次部署时由 `db/seed.sql` 写入）
+
+| 用户名 | 角色 | 密码 |
+| --- | --- | --- |
+| `羡鱼` | 管理员 | `admin123456` |
+| `林深`、`晚风`、`阿澈`、`橘子汽水`、`木子`、`Kevin`、`小鹿`、`云帆`、`半夏` | 普通用户 | `demo1234` |
+
+> 正式使用前请务必修改管理员密码，并视情况删除或重置演示账号：
+>
+> ```bash
+> # 线上库（默认）；加 --local 则修改本地库
+> node scripts/set-password.mjs 羡鱼 你的新密码
+> ```
+>
+> 修改密码后会同时清空该账号的全部登录会话。也可以重新生成种子数据时用环境变量 `SEED_ADMIN_PASSWORD` / `SEED_DEMO_PASSWORD` 指定密码（`npm run seed:gen`）。
+
+## 目录结构
+
+```
+cfbbs/
+├─ public/                     # 静态资源（Pages 的构建输出目录）
+│  ├─ index.html               # 应用外壳：导航栏、三栏骨架、主题预加载脚本
+│  ├─ favicon.svg
+│  └─ assets/
+│     ├─ style.css             # 全部样式（oklch 变量、浅色 / 深色主题、响应式）
+│     ├─ app.js                # 路由（History API）、全局事件委托、各交互逻辑
+│     ├─ views.js              # 各页面渲染函数（首页 / 主题 / 发帖 / 登录 / 搜索 / 用户主页…）
+│     ├─ markdown.js           # 安全的 Markdown 渲染器
+│     ├─ icons.js              # 内联 SVG 图标集
+│     ├─ util.js / api.js / store.js
+├─ functions/                  # Cloudflare Pages Functions
+│  ├─ api/[[path]].js          # 论坛 API 单一路由
+│  ├─ _lib/{http,auth,util}.js # Cookie / 会话 / 密码哈希 / 校验与查询辅助
+│  ├─ feed.xml.js              # RSS
+│  ├─ sitemap.xml.js           # 站点地图
+│  └─ robots.txt.js
+├─ db/
+│  ├─ schema.sql               # 表结构（幂等，可重复执行）
+│  └─ seed.sql                 # 演示数据（先 DELETE 再 INSERT，可重复执行）
+├─ scripts/
+│  ├─ gen-seed.mjs             # 生成 db/seed.sql
+│  ├─ smoke-test.mjs           # 接口冒烟测试（57 项）
+│  └─ set-password.mjs         # 重置账号密码
+├─ wrangler.toml               # Pages 配置 + D1 绑定
+└─ .github/workflows/deploy.yml# 可选：push 即自动部署
+```
+
+## 数据表
+
+`users`、`sections`、`boards`、`threads`、`thread_tags`、`replies`、`likes`、`sessions`，索引与约束见 `db/schema.sql`。
+
+## 本地开发
+
+需要 Node.js ≥ 18 与 Cloudflare 账号（`npx wrangler login` 一次即可）。
+
+```bash
+# 1. 初始化本地 D1（schema + 演示数据）
+npm run db:local
+
+# 2. 启动本地开发服务器（静态资源 + Functions + 本地 D1）
+npm run dev
+# 打开 http://127.0.0.1:8788
+
+# 3. 可选：接口冒烟测试（会写入测试账号 / 主题，测试后可用 db:local 重置本地库）
+node scripts/smoke-test.mjs
+```
+
+> 本地数据保存在项目根目录的 `.wrangler/state`（已在 `.gitignore` 中忽略）。
+
+## 部署
+
+```bash
+# 1. 初始化线上 D1（首次或需要重置数据时执行；会清空并重建演示数据）
+npm run db:remote
+
+# 2. 部署到 Cloudflare Pages（项目 cfbbs，生产分支 main）
+npm run deploy
+```
+
+`wrangler.toml` 已声明 D1 绑定（`DB → cfbbs-db`），部署时会自动生效；若在 Cloudflare 控制台新建了同名项目，请确认 Pages 项目的生产分支为 `main`，并保留 `wrangler.toml` 中的绑定。
+
+**自动部署（可选）**：仓库已带 `.github/workflows/deploy.yml`。在 GitHub 仓库 `Settings → Secrets and variables → Actions` 添加 `CLOUDFLARE_API_TOKEN`（权限 Cloudflare Pages: Edit）与 `CLOUDFLARE_ACCOUNT_ID` 后，push 到 `main` 即自动部署。
+
+**绑定自定义域名**：Cloudflare 控制台 → Workers & Pages → `cfbbs` → Custom domains 添加域名并完成 DNS 解析即可。
+
+## 接口一览
+
+所有接口以 `/api` 为前缀，请求 / 响应均为 JSON；写操作需登录并携带同源 Cookie。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/meta` | 分区 / 版块树、站点统计、热门标签 |
+| GET | `/threads` | 主题列表：`page` `sort=latest\|hot\|essence` `board` `section` `tag` `author` `q` `limit` |
+| POST | `/threads` | 发布主题（登录） |
+| GET | `/threads/:id` | 主题详情 + 回复（浏览量 +1） |
+| PATCH | `/threads/:id` | 置顶 / 加精 / 锁定（管理员） |
+| DELETE | `/threads/:id` | 删除主题（作者或管理员） |
+| POST | `/threads/:id/like` | 点赞 / 取消点赞 |
+| POST | `/threads/:id/replies` | 发表回复（已锁定主题不可回复） |
+| DELETE | `/replies/:id` | 删除回复（作者或管理员） |
+| POST | `/replies/:id/like` | 回复点赞 / 取消 |
+| GET | `/users/:username` | 用户资料、主题、最近回复 |
+| POST | `/auth/register` | 注册（用户名 2–16 位中文 / 字母 / 数字 / 下划线，密码 6–72 位） |
+| POST | `/auth/login` | 登录 |
+| POST | `/auth/logout` | 退出 |
+| GET | `/auth/me` | 当前登录用户 |
+| PATCH | `/auth/me` | 修改简介（≤ 120 字） |
+
+## 自定义
+
+- **站点名称 / 标语**：搜索 `羡鱼社区`（`public/index.html`、`public/assets/views.js`、`functions/feed.xml.js`）。
+- **配色**：`public/assets/style.css` 顶部 `:root` / `[data-theme='dark']` 中的 oklch 变量（`--primary` 色相默认 250，即参考站的蓝色系）。
+- **版块与内容**：修改 `scripts/gen-seed.mjs` 后执行 `npm run seed:gen`，再执行 `npm run db:remote`（注意：会重置线上数据）。
+- **主题数量默认每页 12 条**，接口 `limit` 上限 24。

@@ -1,0 +1,557 @@
+// 羡鱼社区 API —— Cloudflare Pages Functions 单入口路由
+// 路由：/api/* 全部由此文件处理
+import { json, fail, readBody, isSameOrigin } from '../_lib/http.js'
+import { hashPassword, verifyPassword, createSession, getSessionUser, destroySession } from '../_lib/auth.js'
+import {
+  USERNAME_RE, pickColor, cleanText, cleanLine, normalizeTags, pageParam, isValidHttpUrl,
+  rowToListItem, THREAD_LIST_SELECT,
+} from '../_lib/util.js'
+
+const PAGE_SIZE = 12
+const MAX_PAGE_SIZE = 24
+
+function startOfTodayCST() {
+  const now = Math.floor(Date.now() / 1000)
+  return Math.floor((now + 8 * 3600) / 86400) * 86400 - 8 * 3600
+}
+
+function safeDecode(s) {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return s
+  }
+}
+
+function publicUser(u) {
+  return { id: u.id, username: u.username, role: u.role, color: u.color, bio: u.bio, created_at: u.created_at }
+}
+
+/* ------------------------------- 元信息 ------------------------------- */
+
+async function handleMeta(env) {
+  const [sectionsRes, statsRow, tagsRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT s.id AS section_id, s.name AS section_name, s.slug AS section_slug, s.color AS section_color,
+              b.id AS board_id, b.name AS board_name, b.slug AS board_slug, b.description AS board_desc,
+              b.icon AS board_icon, b.color AS board_color,
+              (SELECT COUNT(*) FROM threads t WHERE t.board_id = b.id) AS thread_count
+       FROM sections s LEFT JOIN boards b ON b.section_id = s.id
+       ORDER BY s.sort ASC, b.sort ASC`
+    ).all(),
+    env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM threads) AS threads,
+              (SELECT COUNT(*) FROM replies) AS replies,
+              (SELECT COUNT(*) FROM users) AS users,
+              (SELECT COUNT(*) FROM threads WHERE created_at >= ?) AS today_threads`
+    ).bind(startOfTodayCST()).first(),
+    env.DB.prepare('SELECT tag, COUNT(*) AS count FROM thread_tags GROUP BY tag ORDER BY count DESC, tag ASC LIMIT 24').all(),
+  ])
+
+  const map = new Map()
+  for (const r of sectionsRes.results || []) {
+    if (!map.has(r.section_slug)) {
+      map.set(r.section_slug, { id: r.section_id, name: r.section_name, slug: r.section_slug, color: r.section_color, boards: [] })
+    }
+    if (r.board_id) {
+      map.get(r.section_slug).boards.push({
+        id: r.board_id, name: r.board_name, slug: r.board_slug, description: r.board_desc,
+        icon: r.board_icon, color: r.board_color, thread_count: r.thread_count,
+      })
+    }
+  }
+  return json({
+    sections: [...map.values()],
+    stats: {
+      threads: statsRow?.threads ?? 0,
+      replies: statsRow?.replies ?? 0,
+      users: statsRow?.users ?? 0,
+      todayThreads: statsRow?.today_threads ?? 0,
+    },
+    hotTags: (tagsRes.results || []).map((t) => ({ tag: t.tag, count: t.count })),
+  })
+}
+
+/* ------------------------------- 主题列表 ------------------------------- */
+
+async function handleListThreads(env, url) {
+  const p = url.searchParams
+  const page = pageParam(p.get('page'))
+  const sort = ['latest', 'hot', 'essence'].includes(p.get('sort')) ? p.get('sort') : 'latest'
+  const board = cleanLine(p.get('board') || '', 40)
+  const section = cleanLine(p.get('section') || '', 40)
+  const tag = cleanLine(p.get('tag') || '', 24)
+  const author = cleanLine(p.get('author') || '', 24)
+  const q = cleanLine(p.get('q') || '', 50)
+  let limit = parseInt(p.get('limit'), 10)
+  limit = Number.isFinite(limit) && limit > 0 ? Math.min(limit, MAX_PAGE_SIZE) : PAGE_SIZE
+
+  const where = []
+  const binds = []
+  if (board) { where.push('b.slug = ?'); binds.push(board) }
+  if (section) { where.push('s.slug = ?'); binds.push(section) }
+  if (tag) { where.push('EXISTS (SELECT 1 FROM thread_tags tt WHERE tt.thread_id = t.id AND tt.tag = ?)'); binds.push(tag) }
+  if (author) { where.push('u.username = ? COLLATE NOCASE'); binds.push(author) }
+  if (q) {
+    const like = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`
+    where.push("(t.title LIKE ? ESCAPE '\\' OR t.content LIKE ? ESCAPE '\\')")
+    binds.push(like, like)
+  }
+  if (sort === 'essence') where.push('t.is_essence = 1')
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+
+  let orderSql
+  if (sort === 'hot' || q) {
+    orderSql = 't.is_pinned DESC, (t.replies_count * 5 + t.likes * 3 + t.views * 0.05) DESC, t.created_at DESC'
+  } else if (sort === 'essence') {
+    orderSql = 't.likes DESC, t.replies_count DESC, t.created_at DESC'
+  } else {
+    const pin = board || section || !tag ? 't.is_pinned DESC, ' : ''
+    orderSql = `${pin}COALESCE(t.last_reply_at, t.created_at) DESC, t.id DESC`
+  }
+
+  const from = 'FROM threads t JOIN boards b ON b.id = t.board_id JOIN sections s ON s.id = b.section_id JOIN users u ON u.id = t.user_id'
+  const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS c ${from} ${whereSql}`).bind(...binds).first()
+  const total = totalRow?.c ?? 0
+  const pages = Math.max(1, Math.ceil(total / limit))
+  const safePage = Math.min(page, pages)
+  const offset = (safePage - 1) * limit
+
+  const listRes = await env.DB.prepare(`${THREAD_LIST_SELECT} ${whereSql} ORDER BY ${orderSql} LIMIT ? OFFSET ?`)
+    .bind(...binds, limit, offset)
+    .all()
+
+  return json({
+    items: (listRes.results || []).map(rowToListItem),
+    page: safePage,
+    pages,
+    total,
+    pageSize: limit,
+  })
+}
+
+/* ------------------------------- 主题详情 ------------------------------- */
+
+async function handleGetThread(env, request, id) {
+  const user = await getSessionUser(env, request)
+  const row = await env.DB.prepare(
+    `SELECT t.id, t.title, t.content, t.cover, t.tags, t.is_pinned, t.is_essence, t.is_locked,
+            t.views, t.likes, t.replies_count, t.created_at, t.last_reply_at, t.user_id,
+            b.name AS board_name, b.slug AS board_slug, b.color AS board_color, b.icon AS board_icon, b.description AS board_description,
+            s.name AS section_name, s.slug AS section_slug, s.color AS section_color,
+            u.username AS author_username, u.color AS author_color, u.role AS author_role, u.bio AS author_bio
+     FROM threads t
+     JOIN boards b ON b.id = t.board_id
+     JOIN sections s ON s.id = b.section_id
+     JOIN users u ON u.id = t.user_id
+     WHERE t.id = ?`
+  ).bind(id).first()
+  if (!row) return fail('主题不存在或已被删除', 404)
+
+  await env.DB.prepare('UPDATE threads SET views = views + 1 WHERE id = ?').bind(id).run()
+
+  const viewerId = user ? user.id : 0
+  const [liked, authorStatsRow] = await Promise.all([
+    user
+      ? env.DB.prepare("SELECT 1 AS x FROM likes WHERE user_id = ? AND target_type = 'thread' AND target_id = ?").bind(user.id, id).first()
+      : Promise.resolve(null),
+    env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM threads WHERE user_id = ?) AS threads,
+              (SELECT COUNT(*) FROM replies WHERE user_id = ?) AS replies,
+              (SELECT COALESCE(SUM(likes), 0) FROM threads WHERE user_id = ?) + (SELECT COALESCE(SUM(likes), 0) FROM replies WHERE user_id = ?) AS likes`
+    )
+      .bind(row.user_id, row.user_id, row.user_id, row.user_id)
+      .first(),
+  ])
+  const authorStats = {
+    threads: authorStatsRow?.threads ?? 0,
+    replies: authorStatsRow?.replies ?? 0,
+    likes: authorStatsRow?.likes ?? 0,
+  }
+
+  const repliesRes = await env.DB.prepare(
+    `SELECT r.id, r.floor, r.content, r.quote_username, r.likes, r.created_at, r.user_id,
+            u.username, u.color, u.role,
+            EXISTS(SELECT 1 FROM likes l WHERE l.user_id = ? AND l.target_type = 'reply' AND l.target_id = r.id) AS liked
+     FROM replies r JOIN users u ON u.id = r.user_id
+     WHERE r.thread_id = ? ORDER BY r.floor ASC`
+  ).bind(viewerId, id).all()
+
+  let tags = []
+  try {
+    tags = JSON.parse(row.tags || '[]')
+  } catch {
+    tags = []
+  }
+
+  return json({
+    thread: {
+      id: row.id,
+      title: row.title,
+      content: row.content,
+      cover: row.cover || null,
+      tags: Array.isArray(tags) ? tags : [],
+      is_pinned: !!row.is_pinned,
+      is_essence: !!row.is_essence,
+      is_locked: !!row.is_locked,
+      views: row.views + 1,
+      likes: row.likes,
+      replies_count: row.replies_count,
+      created_at: row.created_at,
+      last_reply_at: row.last_reply_at || row.created_at,
+      board: {
+        name: row.board_name, slug: row.board_slug, color: row.board_color, icon: row.board_icon,
+        description: row.board_description || '',
+        section: { name: row.section_name, slug: row.section_slug, color: row.section_color },
+      },
+      author: { username: row.author_username, color: row.author_color, role: row.author_role, bio: row.author_bio || '', stats: authorStats },
+      liked: !!liked,
+    },
+    replies: (repliesRes.results || []).map((r) => ({
+      id: r.id,
+      floor: r.floor,
+      content: r.content,
+      quote_username: r.quote_username || null,
+      likes: r.likes,
+      created_at: r.created_at,
+      liked: !!r.liked,
+      is_op: r.username === row.author_username,
+      author: { username: r.username, color: r.color, role: r.role },
+    })),
+  })
+}
+
+/* ------------------------------- 发布主题 ------------------------------- */
+
+async function handleCreateThread(env, request, user) {
+  const body = await readBody(request)
+  const boardSlug = cleanLine(body.board || '', 40)
+  const title = cleanLine(body.title || '', 80)
+  const content = cleanText(body.content || '', 20000)
+  const tags = normalizeTags(body.tags)
+
+  let cover = null
+  if (body.cover !== undefined && body.cover !== null && String(body.cover).trim()) {
+    const c = cleanLine(body.cover, 500)
+    if (!isValidHttpUrl(c)) return fail('封面图地址需要以 http:// 或 https:// 开头')
+    cover = c
+  }
+
+  if (!boardSlug) return fail('请选择要发布到的版块')
+  if (title.length < 4) return fail('标题至少需要 4 个字')
+  if (content.length < 2) return fail('正文内容不能为空')
+
+  const board = await env.DB.prepare('SELECT id FROM boards WHERE slug = ?').bind(boardSlug).first()
+  if (!board) return fail('所选版块不存在')
+
+  const now = Math.floor(Date.now() / 1000)
+  const res = await env.DB.prepare(
+    'INSERT INTO threads (board_id, user_id, title, content, cover, tags, created_at, last_reply_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  )
+    .bind(board.id, user.id, title, content, cover, JSON.stringify(tags), now, now)
+    .run()
+  const id = res.meta.last_row_id
+
+  if (tags.length) {
+    await env.DB.batch(tags.map((t) => env.DB.prepare('INSERT OR IGNORE INTO thread_tags (thread_id, tag) VALUES (?, ?)').bind(id, t)))
+  }
+  return json({ ok: true, id }, 201)
+}
+
+/* ------------------------------- 管理员操作 ------------------------------- */
+
+async function handlePatchThread(env, request, id, user) {
+  if (!user || user.role !== 'admin') return fail('仅管理员可以执行该操作', 403)
+  const row = await env.DB.prepare('SELECT id, is_pinned, is_essence, is_locked FROM threads WHERE id = ?').bind(id).first()
+  if (!row) return fail('主题不存在或已被删除', 404)
+  const body = await readBody(request)
+  const next = {
+    is_pinned: body.is_pinned === undefined ? row.is_pinned : body.is_pinned ? 1 : 0,
+    is_essence: body.is_essence === undefined ? row.is_essence : body.is_essence ? 1 : 0,
+    is_locked: body.is_locked === undefined ? row.is_locked : body.is_locked ? 1 : 0,
+  }
+  await env.DB.prepare('UPDATE threads SET is_pinned = ?, is_essence = ?, is_locked = ? WHERE id = ?')
+    .bind(next.is_pinned, next.is_essence, next.is_locked, id)
+    .run()
+  return json({ ok: true, flags: { is_pinned: !!next.is_pinned, is_essence: !!next.is_essence, is_locked: !!next.is_locked } })
+}
+
+async function handleDeleteThread(env, id, user) {
+  const row = await env.DB.prepare('SELECT id, user_id FROM threads WHERE id = ?').bind(id).first()
+  if (!row) return fail('主题不存在或已被删除', 404)
+  if (row.user_id !== user.id && user.role !== 'admin') return fail('你无权删除这篇主题', 403)
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM likes WHERE (target_type = 'thread' AND target_id = ?) OR (target_type = 'reply' AND target_id IN (SELECT id FROM replies WHERE thread_id = ?))").bind(id, id),
+    env.DB.prepare('DELETE FROM thread_tags WHERE thread_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM replies WHERE thread_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM threads WHERE id = ?').bind(id),
+  ])
+  return json({ ok: true })
+}
+
+/* ------------------------------- 回复 ------------------------------- */
+
+async function handleCreateReply(env, request, id, user) {
+  const body = await readBody(request)
+  const content = cleanText(body.content || '', 10000)
+  const quote = cleanLine(body.quote || '', 16) || null
+  if (content.length < 2) return fail('回复内容不能为空')
+
+  const thread = await env.DB.prepare('SELECT id, is_locked, replies_count FROM threads WHERE id = ?').bind(id).first()
+  if (!thread) return fail('主题不存在或已被删除', 404)
+  if (thread.is_locked) return fail('该主题已锁定，暂时无法回复', 403)
+
+  const now = Math.floor(Date.now() / 1000)
+  const floor = thread.replies_count + 1
+  const res = await env.DB.prepare(
+    'INSERT INTO replies (thread_id, user_id, content, quote_username, floor, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  )
+    .bind(id, user.id, content, quote, floor, now)
+    .run()
+  await env.DB.prepare('UPDATE threads SET replies_count = replies_count + 1, last_reply_at = ? WHERE id = ?')
+    .bind(now, id)
+    .run()
+
+  return json(
+    {
+      ok: true,
+      reply: {
+        id: res.meta.last_row_id,
+        floor,
+        content,
+        quote_username: quote,
+        likes: 0,
+        created_at: now,
+        liked: false,
+        is_op: false,
+        author: { username: user.username, color: user.color, role: user.role },
+      },
+    },
+    201
+  )
+}
+
+async function handleDeleteReply(env, id, user) {
+  const row = await env.DB.prepare('SELECT id, thread_id, user_id, floor FROM replies WHERE id = ?').bind(id).first()
+  if (!row) return fail('回复不存在或已被删除', 404)
+  if (row.user_id !== user.id && user.role !== 'admin') return fail('你无权删除这条回复', 403)
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM likes WHERE target_type = 'reply' AND target_id = ?").bind(id),
+    env.DB.prepare('DELETE FROM replies WHERE id = ?').bind(id),
+    env.DB.prepare('UPDATE replies SET floor = floor - 1 WHERE thread_id = ? AND floor > ?').bind(row.thread_id, row.floor),
+    env.DB.prepare('UPDATE threads SET replies_count = MAX(replies_count - 1, 0) WHERE id = ?').bind(row.thread_id),
+  ])
+  return json({ ok: true, thread_id: row.thread_id })
+}
+
+/* ------------------------------- 点赞 ------------------------------- */
+
+async function toggleLike(env, user, type, id) {
+  const table = type === 'thread' ? 'threads' : 'replies'
+  const target = await env.DB.prepare(`SELECT id FROM ${table} WHERE id = ?`).bind(id).first()
+  if (!target) return fail('内容不存在或已被删除', 404)
+
+  const existing = await env.DB.prepare('SELECT 1 AS x FROM likes WHERE user_id = ? AND target_type = ? AND target_id = ?')
+    .bind(user.id, type, id)
+    .first()
+  let liked
+  if (existing) {
+    await env.DB.prepare('DELETE FROM likes WHERE user_id = ? AND target_type = ? AND target_id = ?').bind(user.id, type, id).run()
+    await env.DB.prepare(`UPDATE ${table} SET likes = MAX(likes - 1, 0) WHERE id = ?`).bind(id).run()
+    liked = false
+  } else {
+    await env.DB.prepare('INSERT OR IGNORE INTO likes (user_id, target_type, target_id, created_at) VALUES (?, ?, ?, ?)')
+      .bind(user.id, type, id, Math.floor(Date.now() / 1000))
+      .run()
+    await env.DB.prepare(`UPDATE ${table} SET likes = likes + 1 WHERE id = ?`).bind(id).run()
+    liked = true
+  }
+  const fresh = await env.DB.prepare(`SELECT likes FROM ${table} WHERE id = ?`).bind(id).first()
+  return json({ liked, likes: fresh?.likes ?? 0 })
+}
+
+/* ------------------------------- 用户主页 ------------------------------- */
+
+async function handleGetUser(env, username) {
+  const u = await env.DB.prepare('SELECT id, username, role, color, bio, created_at FROM users WHERE username = ?').bind(username).first()
+  if (!u) return fail('用户不存在', 404)
+
+  const [statsRow, threadsRes, repliesRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM threads WHERE user_id = ?) AS threads,
+              (SELECT COUNT(*) FROM replies WHERE user_id = ?) AS replies,
+              (SELECT COALESCE(SUM(likes), 0) FROM threads WHERE user_id = ?) + (SELECT COALESCE(SUM(likes), 0) FROM replies WHERE user_id = ?) AS likes`
+    )
+      .bind(u.id, u.id, u.id, u.id)
+      .first(),
+    env.DB.prepare(`${THREAD_LIST_SELECT} WHERE t.user_id = ? ORDER BY t.is_pinned DESC, t.created_at DESC LIMIT 12`).bind(u.id).all(),
+    env.DB.prepare(
+      `SELECT r.id, r.content, r.floor, r.created_at, r.thread_id, t.title AS thread_title
+       FROM replies r JOIN threads t ON t.id = r.thread_id
+       WHERE r.user_id = ? ORDER BY r.created_at DESC LIMIT 12`
+    )
+      .bind(u.id)
+      .all(),
+  ])
+
+  return json({
+    user: {
+      ...publicUser(u),
+      stats: { threads: statsRow?.threads ?? 0, replies: statsRow?.replies ?? 0, likes: statsRow?.likes ?? 0 },
+    },
+    threads: (threadsRes.results || []).map(rowToListItem),
+    replies: (repliesRes.results || []).map((r) => ({
+      id: r.id, content: r.content, floor: r.floor, created_at: r.created_at,
+      thread_id: r.thread_id, thread_title: r.thread_title, excerpt: cleanText(r.content, 120),
+    })),
+  })
+}
+
+/* ------------------------------- 账号 ------------------------------- */
+
+async function handleRegister(env, request) {
+  const body = await readBody(request)
+  const username = cleanLine(body.username || '', 16)
+  const password = typeof body.password === 'string' ? body.password : ''
+  if (!USERNAME_RE.test(username)) return fail('用户名需为 2-16 位中文、字母、数字或下划线')
+  if (password.length < 6 || password.length > 72) return fail('密码长度需在 6-72 位之间')
+
+  const exists = await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first()
+  if (exists) return fail('这个用户名已经被使用了，换一个试试', 409)
+
+  const now = Math.floor(Date.now() / 1000)
+  let id
+  try {
+    const res = await env.DB.prepare(
+      'INSERT INTO users (username, password_hash, bio, role, color, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+      .bind(username, await hashPassword(password), '', 'user', pickColor(username), now, now)
+      .run()
+    id = res.meta.last_row_id
+  } catch (err) {
+    if (String(err && err.message).includes('UNIQUE')) return fail('这个用户名已经被使用了，换一个试试', 409)
+    throw err
+  }
+
+  const cookie = await createSession(env, id, request)
+  return json(
+    { ok: true, user: { id, username, role: 'user', color: pickColor(username), bio: '', created_at: now } },
+    201,
+    { 'set-cookie': cookie }
+  )
+}
+
+async function handleLogin(env, request) {
+  const body = await readBody(request)
+  const username = cleanLine(body.username || '', 16)
+  const password = typeof body.password === 'string' ? body.password : ''
+  if (!username || !password) return fail('请输入用户名和密码')
+
+  const row = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(username).first()
+  const ok = row ? await verifyPassword(password, row.password_hash) : false
+  if (!ok) return fail('用户名或密码不正确', 401)
+
+  const cookie = await createSession(env, row.id, request)
+  await env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(Math.floor(Date.now() / 1000), row.id).run()
+  return json({ ok: true, user: publicUser(row) }, 200, { 'set-cookie': cookie })
+}
+
+async function handleUpdateMe(env, request, user) {
+  const body = await readBody(request)
+  if (body.bio === undefined) return fail('没有需要更新的内容')
+  const bio = cleanLine(body.bio, 120)
+  await env.DB.prepare('UPDATE users SET bio = ? WHERE id = ?').bind(bio, user.id).run()
+  return json({ ok: true, user: { ...user, bio } })
+}
+
+/* ------------------------------- 路由入口 ------------------------------- */
+
+export async function onRequest(context) {
+  const { request, env } = context
+  const url = new URL(request.url)
+  const raw = context.params?.path
+  const path = '/' + (Array.isArray(raw) ? raw.join('/') : raw || '').replace(/^\/+|\/+$/g, '')
+  const method = request.method.toUpperCase()
+
+  if (method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: { allow: 'GET, POST, PATCH, DELETE, OPTIONS' } })
+  }
+  if (method !== 'GET' && method !== 'HEAD' && !isSameOrigin(request)) {
+    return fail('请求来源校验失败', 403)
+  }
+
+  try {
+    // ---- 公共只读 ----
+    if (path === '/meta' && method === 'GET') return await handleMeta(env)
+    if (path === '/threads' && method === 'GET') return await handleListThreads(env, url)
+    if (path === '/threads' && method === 'POST') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('请先登录后再发布主题', 401)
+      return await handleCreateThread(env, request, user)
+    }
+
+    let m = path.match(/^\/threads\/(\d{1,10})$/)
+    if (m) {
+      const id = parseInt(m[1], 10)
+      if (method === 'GET') return await handleGetThread(env, request, id)
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('请先登录后再操作', 401)
+      if (method === 'PATCH') return await handlePatchThread(env, request, id, user)
+      if (method === 'DELETE') return await handleDeleteThread(env, id, user)
+      return fail('不支持的请求方法', 405)
+    }
+
+    m = path.match(/^\/threads\/(\d{1,10})\/like$/)
+    if (m && method === 'POST') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('登录后才能点赞哦', 401)
+      return await toggleLike(env, user, 'thread', parseInt(m[1], 10))
+    }
+
+    m = path.match(/^\/threads\/(\d{1,10})\/replies$/)
+    if (m && method === 'POST') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('登录后才能回复哦', 401)
+      return await handleCreateReply(env, request, parseInt(m[1], 10), user)
+    }
+
+    m = path.match(/^\/replies\/(\d{1,10})\/like$/)
+    if (m && method === 'POST') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('登录后才能点赞哦', 401)
+      return await toggleLike(env, user, 'reply', parseInt(m[1], 10))
+    }
+
+    m = path.match(/^\/replies\/(\d{1,10})$/)
+    if (m && method === 'DELETE') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('请先登录后再操作', 401)
+      return await handleDeleteReply(env, parseInt(m[1], 10), user)
+    }
+
+    m = path.match(/^\/users\/([^/]{1,64})$/)
+    if (m && method === 'GET') return await handleGetUser(env, safeDecode(m[1]))
+
+    // ---- 账号 ----
+    if (path === '/auth/register' && method === 'POST') return await handleRegister(env, request)
+    if (path === '/auth/login' && method === 'POST') return await handleLogin(env, request)
+    if (path === '/auth/logout' && method === 'POST') {
+      const cookie = await destroySession(env, request)
+      return json({ ok: true }, 200, { 'set-cookie': cookie })
+    }
+    if (path === '/auth/me' && method === 'GET') {
+      const user = await getSessionUser(env, request)
+      return json({ user: user ? publicUser(user) : null })
+    }
+    if (path === '/auth/me' && method === 'PATCH') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('请先登录后再操作', 401)
+      return await handleUpdateMe(env, request, publicUser(user))
+    }
+
+    return fail('接口不存在', 404)
+  } catch (err) {
+    console.error('[api]', method, path, err && err.stack ? err.stack : err)
+    return fail('服务器开小差了，请稍后再试', 500)
+  }
+}

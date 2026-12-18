@@ -1,0 +1,10 @@
+# Cloudflare Pages 配置
+name = "cfbbs"
+compatibility_date = "2026-08-01"
+pages_build_output_dir = "public"
+
+# D1 数据库绑定（Pages Functions 中通过 env.DB 访问）
+[[d1_databases]]
+binding = "DB"
+database_name = "cfbbs-db"
+database_id = "074875f1-05f6-42df-95a4-e513501e5888"

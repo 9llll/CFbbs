@@ -1,0 +1,129 @@
+// 通用校验与文本处理
+
+export const AVATAR_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#f97316', '#14b8a6', '#6366f1', '#ef4444']
+
+export const USERNAME_RE = /^[\u4e00-\u9fa5A-Za-z0-9_]{2,16}$/
+
+export function pickColor(username) {
+  let h = 0
+  for (const ch of String(username)) h = (h * 31 + ch.codePointAt(0)) >>> 0
+  return AVATAR_COLORS[h % AVATAR_COLORS.length]
+}
+
+// 去除控制字符、统一换行、裁剪长度
+export function cleanText(input, max = 20000) {
+  if (typeof input !== 'string') return ''
+  return input
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .trim()
+    .slice(0, max)
+}
+
+export function cleanLine(input, max = 200) {
+  return cleanText(input, max * 2).replace(/\s+/g, ' ').trim().slice(0, max)
+}
+
+export function normalizeTags(input) {
+  let list = []
+  if (Array.isArray(input)) list = input
+  else if (typeof input === 'string') list = input.split(/[,，、]/)
+  const out = []
+  for (let raw of list) {
+    if (typeof raw !== 'string') continue
+    let t = raw.replace(/^#+/, '').replace(/\s+/g, ' ').trim()
+    if (!t) continue
+    t = t.slice(0, 12)
+    if (!out.includes(t)) out.push(t)
+    if (out.length >= 5) break
+  }
+  return out
+}
+
+export function pageParam(value, fallback = 1) {
+  const n = parseInt(value, 10)
+  if (!Number.isFinite(n) || n < 1) return fallback
+  return Math.min(n, 100000)
+}
+
+export function isValidHttpUrl(value) {
+  if (typeof value !== 'string') return false
+  try {
+    const u = new URL(value)
+    return u.protocol === 'https:' || u.protocol === 'http:'
+  } catch {
+    return false
+  }
+}
+
+// 把 Markdown 粗略转成纯文本摘要（列表、RSS 用）
+export function stripMarkdown(md, max = 100) {
+  let s = String(md || '')
+  s = s.replace(/```[\s\S]*?```/g, ' ')
+  s = s.replace(/`([^`]*)`/g, '$1')
+  s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+  s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+  s = s.replace(/^\s{0,3}#{1,6}\s+/gm, '')
+  s = s.replace(/^\s{0,3}>\s?/gm, '')
+  s = s.replace(/^\s{0,3}([-*+]|\d+\.)\s+/gm, '')
+  s = s.replace(/^\s*\|?[\s:|-]+\|[\s:|-]*$/gm, ' ')
+  s = s.replace(/\|/g, ' ')
+  s = s.replace(/(\*\*|__)(.*?)\1/g, '$2')
+  s = s.replace(/(\*|_)(.*?)\1/g, '$2')
+  s = s.replace(/~~(.*?)~~/g, '$1')
+  s = s.replace(/\s+/g, ' ').trim()
+  return s.slice(0, max)
+}
+
+export function escapeXml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;')
+}
+
+export function rowToListItem(r) {
+  let tags = []
+  try {
+    tags = JSON.parse(r.tags || '[]')
+  } catch {
+    tags = []
+  }
+  return {
+    id: r.id,
+    title: r.title,
+    excerpt: stripMarkdown(r.content, 96),
+    cover: r.cover || null,
+    tags: Array.isArray(tags) ? tags : [],
+    is_pinned: !!r.is_pinned,
+    is_essence: !!r.is_essence,
+    is_locked: !!r.is_locked,
+    views: r.views,
+    likes: r.likes,
+    replies_count: r.replies_count,
+    created_at: r.created_at,
+    last_reply_at: r.last_reply_at || r.created_at,
+    board: {
+      name: r.board_name,
+      slug: r.board_slug,
+      color: r.board_color,
+      icon: r.board_icon,
+      section: { name: r.section_name, slug: r.section_slug, color: r.section_color },
+    },
+    author: { username: r.author_username, color: r.author_color, role: r.author_role },
+  }
+}
+
+export const THREAD_LIST_SELECT = `
+  SELECT t.id, t.title, t.content, t.cover, t.tags, t.is_pinned, t.is_essence, t.is_locked,
+         t.views, t.likes, t.replies_count, t.created_at, t.last_reply_at,
+         b.name AS board_name, b.slug AS board_slug, b.color AS board_color, b.icon AS board_icon,
+         s.name AS section_name, s.slug AS section_slug, s.color AS section_color,
+         u.username AS author_username, u.color AS author_color, u.role AS author_role
+  FROM threads t
+  JOIN boards b ON b.id = t.board_id
+  JOIN sections s ON s.id = b.section_id
+  JOIN users u ON u.id = t.user_id
+`
