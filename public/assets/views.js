@@ -680,6 +680,304 @@ export async function renderUser({ username }) {
   return { title: `${u.username} 的主页 - 羡鱼社区`, html, rail: { kind: 'home' } }
 }
 
+/* ================================ 管理后台 ================================ */
+
+const ADMIN_TABS = [
+  { key: 'overview', label: '站点概览', icon: 'layout-grid', href: '/admin' },
+  { key: 'threads', label: '主题管理', icon: 'message-square', href: '/admin?tab=threads' },
+  { key: 'users', label: '用户管理', icon: 'users', href: '/admin?tab=users' },
+]
+
+function adminShell(tab, bodyHtml) {
+  const tabs = ADMIN_TABS.map(
+    (t) => `<a class="feed-tab${t.key === tab ? ' active' : ''}" href="${t.href}" data-link>${icon(t.icon, 13)}${t.label}</a>`
+  ).join('')
+  return `<section class="card admin-top">
+    <div class="card-head adm-top-head">
+      <span class="head-icon">${icon('shield', 17)}</span>
+      <h1 class="head-title">管理后台</h1>
+      <div class="feed-tabs adm-tabs" role="tablist" aria-label="管理模块">${tabs}</div>
+      <a class="btn btn-soft btn-sm adm-back" href="/" data-link>${icon('home', 14)}返回前台</a>
+    </div>
+  </section>${bodyHtml}`
+}
+
+function renderAdminForbidden() {
+  const html = `<section class="card notfound">
+    ${emptyState(
+      'lock',
+      '无权访问管理后台',
+      '管理后台仅对管理员开放。如果你认为这是一个误判，请联系站点管理员。',
+      `<div class="nf-actions"><a class="btn btn-primary btn-sm" href="/" data-link>${icon('home', 14)}返回首页</a><a class="btn btn-soft btn-sm" href="/login?next=%2Fadmin" data-link>${icon('user', 14)}切换账号</a></div>`
+    )}
+  </section>`
+  return { title: '无权访问 - 羡鱼社区', html, rail: { kind: 'home' } }
+}
+
+function statTile(t) {
+  return `<div class="stat-tile">
+    <span class="stat-icon" style="--sc:${t.color}">${icon(t.icon, 17)}</span>
+    <div class="stat-text">
+      <b class="stat-value">${compactNumber(t.value)}</b>
+      <span class="stat-label">${escapeHtml(t.label)}</span>
+      <em class="stat-sub">${escapeHtml(t.sub)}</em>
+    </div>
+  </div>`
+}
+
+async function renderAdminOverview() {
+  const data = await api('/admin/overview')
+  const s = data.stats
+  const avgReplies = s.threads ? (s.replies / s.threads).toFixed(1) : '0'
+  const tiles = [
+    { label: '主题总数', value: s.threads, icon: 'message-square', color: '#3b82f6', sub: `今日 +${s.todayThreads}` },
+    { label: '回复总数', value: s.replies, icon: 'message-circle', color: '#10b981', sub: `今日 +${s.todayReplies}` },
+    { label: '注册用户', value: s.users, icon: 'users', color: '#8b5cf6', sub: `今日 +${s.todayUsers}` },
+    { label: '管理员', value: s.admins, icon: 'shield', color: '#f59e0b', sub: '拥有管理权限' },
+    { label: '累计点赞', value: s.likes, icon: 'thumbs-up', color: '#ec4899', sub: '主题与回复' },
+    { label: '篇均回复', value: avgReplies, icon: 'zap', color: '#0ea5e9', sub: '回复总数 ÷ 主题总数' },
+  ]
+
+  const threadsHtml = data.recentThreads.length
+    ? `<div class="adm-list">${data.recentThreads
+        .map(
+          (t) => `<a class="adm-row" href="/t/${t.id}" data-link>
+            <span class="adm-dot" style="background:${escapeHtml(t.board_color)}"></span>
+            <span class="adm-row-main">
+              <b class="adm-row-title">${escapeHtml(t.title)}</b>
+              <span class="adm-row-meta">${escapeHtml(t.author.username)} · ${escapeHtml(t.board_name)} · ${timeAgo(t.created_at)}</span>
+            </span>
+            <span class="adm-flags">
+              ${t.is_pinned ? `<span class="flag-badge flag-pin">${icon('pin', 10)}置顶</span>` : ''}
+              ${t.is_essence ? `<span class="flag-badge flag-essence">${icon('sparkles', 10)}精华</span>` : ''}
+              ${t.is_locked ? `<span class="flag-badge flag-lock">${icon('lock', 10)}锁定</span>` : ''}
+            </span>
+            <span class="adm-row-side" title="回复数">${icon('message-circle', 12)}${t.replies_count}</span>
+          </a>`
+        )
+        .join('')}</div>`
+    : emptyState('inbox', '还没有主题', '前台还没有人发布主题。')
+
+  const usersHtml = data.recentUsers.length
+    ? `<div class="adm-list">${data.recentUsers
+        .map(
+          (u) => `<a class="adm-row" href="/u/${encodeURIComponent(u.username)}" data-link>
+            ${avatarHtml(u, 28)}
+            <span class="adm-row-main">
+              <b class="adm-row-title">${escapeHtml(u.username)}${u.role === 'admin' ? ` <span class="role-badge role-admin">管理员</span>` : ''}</b>
+              <span class="adm-row-meta">${fmtDate(u.created_at)} 加入 · ${u.threads} 主题 · ${u.replies} 回复</span>
+            </span>
+            <span class="adm-row-side">${icon('chevron-right', 14)}</span>
+          </a>`
+        )
+        .join('')}</div>`
+    : emptyState('users', '还没有用户', '')
+
+  const repliesHtml = data.recentReplies.length
+    ? `<div class="adm-list">${data.recentReplies
+        .map(
+          (r) => `<a class="adm-row" href="/t/${r.thread_id}#reply-${r.id}" data-link>
+            ${avatarHtml(r.author, 28)}
+            <span class="adm-row-main">
+              <b class="adm-row-title adm-row-excerpt">${escapeHtml(r.excerpt)}</b>
+              <span class="adm-row-meta">${escapeHtml(r.author.username)} 回复了《${escapeHtml(r.thread_title)}》 · ${timeAgo(r.created_at)}</span>
+            </span>
+            <span class="adm-row-side">#${r.floor}</span>
+          </a>`
+        )
+        .join('')}</div>`
+    : emptyState('message-square', '还没有回复', '')
+
+  return `<section class="card admin-stats-card">
+      <div class="card-head">
+        <span class="head-icon">${icon('zap', 16)}</span>
+        <h2 class="head-title">站点数据</h2>
+        <span class="head-meta">实时统计 · 今日按北京时间计算</span>
+      </div>
+      <div class="admin-stats">${tiles.map(statTile).join('')}</div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="head-icon">${icon('clock', 16)}</span>
+        <h2 class="head-title">最新主题</h2>
+        <span class="head-meta">最近 ${data.recentThreads.length} 篇</span>
+        <a class="adm-more" href="/admin?tab=threads" data-link>全部主题${icon('chevron-right', 13)}</a>
+      </div>
+      ${threadsHtml}
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="head-icon">${icon('users', 16)}</span>
+        <h2 class="head-title">新注册用户</h2>
+        <span class="head-meta">最近 ${data.recentUsers.length} 位</span>
+        <a class="adm-more" href="/admin?tab=users" data-link>全部用户${icon('chevron-right', 13)}</a>
+      </div>
+      ${usersHtml}
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="head-icon">${icon('message-square', 16)}</span>
+        <h2 class="head-title">最新回复</h2>
+        <span class="head-meta">最近 ${data.recentReplies.length} 条</span>
+      </div>
+      ${repliesHtml}
+    </section>`
+}
+
+async function renderAdminThreads(query) {
+  const q = (query.get('q') || '').trim().slice(0, 40)
+  const page = parseInt(query.get('page') || '1', 10) || 1
+  const qs = new URLSearchParams({ page: String(page) })
+  if (q) qs.set('q', q)
+  const data = await api('/admin/threads?' + qs.toString())
+
+  const rows = data.items
+    .map((t) => {
+      const flags = [
+        t.is_pinned ? `<span class="flag-badge flag-pin">${icon('pin', 10)}置顶</span>` : '',
+        t.is_essence ? `<span class="flag-badge flag-essence">${icon('sparkles', 10)}精华</span>` : '',
+        t.is_locked ? `<span class="flag-badge flag-lock">${icon('lock', 10)}锁定</span>` : '',
+      ].join('')
+      const act = (flag, on, iconName, label) =>
+        `<button class="icon-act${on ? ' active' : ''}" type="button" title="${on ? '取消' : ''}${label}" aria-label="${on ? '取消' : ''}${label}" data-action="admin-flag" data-id="${t.id}" data-flag="${flag}" data-value="${on ? 0 : 1}">${icon(iconName, 14)}</button>`
+      return `<tr>
+        <td class="adm-col-title">
+          <a class="adm-title" href="/t/${t.id}" data-link title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</a>
+          <div class="adm-meta-row">
+            <span class="chip" style="--chip:${escapeHtml(t.board.color)}">${escapeHtml(t.board.name)}</span>
+            ${flags}
+            <span class="adm-sub-inline">#${t.id} · ${fmtDateTime(t.created_at)}</span>
+          </div>
+        </td>
+        <td><a class="adm-author" href="/u/${encodeURIComponent(t.author.username)}" data-link>${avatarHtml(t.author, 20)}<span>${escapeHtml(t.author.username)}</span></a></td>
+        <td>
+          <span class="adm-nums">
+            <span title="回复数">${icon('message-circle', 12)}${t.replies_count}</span>
+            <span title="浏览量">${icon('eye', 12)}${compactNumber(t.views)}</span>
+            <span title="点赞数">${icon('thumbs-up', 12)}${t.likes}</span>
+          </span>
+        </td>
+        <td>
+          <div class="adm-actions">
+            ${act('is_pinned', t.is_pinned, 'pin', '置顶')}
+            ${act('is_essence', t.is_essence, 'sparkles', '加精')}
+            ${act('is_locked', t.is_locked, 'lock', '锁定')}
+            <button class="icon-act danger" type="button" title="删除主题" aria-label="删除主题" data-action="delete-thread" data-id="${t.id}">${icon('trash', 14)}</button>
+          </div>
+        </td>
+      </tr>`
+    })
+    .join('')
+
+  const tableHtml = data.items.length
+    ? `<div class="adm-table-wrap">
+        <table class="adm-table adm-table-threads">
+          <colgroup><col><col style="width:6.6rem"><col style="width:7.2rem"><col style="width:9.2rem"></colgroup>
+          <thead><tr><th>主题</th><th>作者</th><th>数据</th><th>操作</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`
+    : emptyState('search', q ? '没有匹配的主题' : '还没有主题', q ? `没有找到与「${q}」相关的主题，换个关键词试试。` : '前台还没有人发布主题。')
+
+  return `<section class="card feed">
+    <div class="card-head">
+      <span class="head-icon">${icon('message-square', 16)}</span>
+      <h2 class="head-title">主题管理</h2>
+      <span class="count-badge">${data.total}</span>
+      <span class="head-meta">第 ${data.page}/${data.pages} 页</span>
+    </div>
+    <form class="adm-toolbar" id="admin-thread-search" novalidate>
+      <label class="adm-search">${icon('search', 15)}<input name="q" type="search" value="${escapeHtml(q)}" maxlength="40" placeholder="搜索主题标题或作者用户名…" autocomplete="off"></label>
+      <button class="btn btn-soft btn-sm" type="submit">${icon('search', 14)}搜索</button>
+      ${q ? `<a class="btn btn-soft btn-sm" href="/admin?tab=threads" data-link>清除</a>` : ''}
+      <span class="adm-toolbar-note">${q ? `「${escapeHtml(q)}」匹配 ${data.total} 篇` : '置顶、加精、锁定与删除即时生效'}</span>
+    </form>
+    ${tableHtml}
+    ${pager(data.page, data.pages, (p) => buildQuery('/admin', { tab: 'threads', q, page: p > 1 ? p : '' }))}
+  </section>`
+}
+
+async function renderAdminUsers(query) {
+  const q = (query.get('q') || '').trim().slice(0, 24)
+  const page = parseInt(query.get('page') || '1', 10) || 1
+  const qs = new URLSearchParams({ page: String(page) })
+  if (q) qs.set('q', q)
+  const data = await api('/admin/users?' + qs.toString())
+  const me = state.user
+
+  const rows = data.items
+    .map((u) => {
+      const isSelf = me && me.id === u.id
+      const roleNext = u.role === 'admin' ? 'user' : 'admin'
+      const actions = isSelf
+        ? '<span class="adm-self-tag">当前账号</span>'
+        : `<button class="mini-btn" type="button" data-action="admin-role" data-id="${u.id}" data-role="${roleNext}" data-name="${escapeHtml(u.username)}">${icon(roleNext === 'admin' ? 'shield' : 'user', 13)}<span>${roleNext === 'admin' ? '设为管理员' : '取消管理员'}</span></button>
+           <button class="mini-btn danger" type="button" data-action="admin-delete-user" data-id="${u.id}" data-name="${escapeHtml(u.username)}" data-threads="${u.threads}" data-replies="${u.replies}">${icon('trash', 13)}<span>删除</span></button>`
+      return `<tr>
+        <td>
+          <div class="adm-user-cell">
+            ${avatarHtml(u, 30)}
+            <div class="adm-user-text">
+              <div class="adm-user-line">
+                <a class="adm-user-name" href="/u/${encodeURIComponent(u.username)}" data-link>${escapeHtml(u.username)}</a>
+                ${u.role === 'admin' ? '<span class="role-badge role-admin">管理员</span>' : '<span class="role-badge role-user">普通用户</span>'}
+              </div>
+              <span class="adm-user-bio">${escapeHtml(u.bio || '还没有填写简介')}</span>
+            </div>
+          </div>
+        </td>
+        <td title="最近活跃：${fmtDateTime(u.last_seen_at)}">
+          <span class="adm-time">${u.threads} 主题 · ${u.replies} 回复</span>
+          <span class="adm-sub">${fmtDate(u.created_at)} 加入</span>
+        </td>
+        <td><div class="adm-actions adm-user-actions">${actions}</div></td>
+      </tr>`
+    })
+    .join('')
+
+  const tableHtml = data.items.length
+    ? `<div class="adm-table-wrap">
+        <table class="adm-table adm-table-users">
+          <colgroup><col><col style="width:9rem"><col style="width:11.4rem"></colgroup>
+          <thead><tr><th>用户</th><th>内容与注册</th><th>操作</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`
+    : emptyState('users', '没有匹配的用户', q ? `没有找到用户名包含「${q}」的用户。` : '还没有注册用户。')
+
+  return `<section class="card feed">
+    <div class="card-head">
+      <span class="head-icon">${icon('users', 16)}</span>
+      <h2 class="head-title">用户管理</h2>
+      <span class="count-badge">${data.total}</span>
+      <span class="head-meta">第 ${data.page}/${data.pages} 页</span>
+    </div>
+    <form class="adm-toolbar" id="admin-user-search" novalidate>
+      <label class="adm-search">${icon('search', 15)}<input name="q" type="search" value="${escapeHtml(q)}" maxlength="24" placeholder="按用户名搜索…" autocomplete="off"></label>
+      <button class="btn btn-soft btn-sm" type="submit">${icon('search', 14)}搜索</button>
+      ${q ? `<a class="btn btn-soft btn-sm" href="/admin?tab=users" data-link>清除</a>` : ''}
+      <span class="adm-toolbar-note">删除用户会同时移除其全部主题与回复，且不可恢复</span>
+    </form>
+    ${tableHtml}
+    ${pager(data.page, data.pages, (p) => buildQuery('/admin', { tab: 'users', q, page: p > 1 ? p : '' }))}
+  </section>`
+}
+
+export async function renderAdmin({ query }) {
+  if (!state.user || state.user.role !== 'admin') return renderAdminForbidden()
+  const tabParam = query?.get('tab') || 'overview'
+  const tab = ADMIN_TABS.some((t) => t.key === tabParam) ? tabParam : 'overview'
+  let body = ''
+  if (tab === 'threads') body = await renderAdminThreads(query)
+  else if (tab === 'users') body = await renderAdminUsers(query)
+  else body = await renderAdminOverview()
+  const label = (ADMIN_TABS.find((t) => t.key === tab) || ADMIN_TABS[0]).label
+  return { title: `${label} · 管理后台 - 羡鱼社区`, html: adminShell(tab, body), rail: { kind: 'home' } }
+}
+
 /* ================================ 404 ================================ */
 
 export function renderNotFound(message = '') {

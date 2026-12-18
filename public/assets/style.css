@@ -3169,6 +3169,567 @@ body.drawer-open {
   margin-top: 0.5rem;
 }
 
+/* ------------------------------- 管理后台 ------------------------------- */
+
+.admin-top {
+  overflow: hidden;
+}
+
+.adm-top-head {
+  flex-wrap: wrap;
+  row-gap: 0.45rem;
+}
+
+.adm-tabs {
+  margin-left: 0.3rem;
+}
+
+.adm-tabs .feed-tab {
+  gap: 0.3rem;
+}
+
+.adm-tabs .feed-tab .icon {
+  opacity: 0.85;
+}
+
+.adm-back {
+  margin-left: auto;
+}
+
+.admin-stats {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.6rem;
+  padding: 0.85rem 1rem 1rem;
+}
+
+@media (min-width: 480px) {
+  .admin-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 700px) {
+  .admin-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.stat-tile {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-width: 0;
+  padding: 0.7rem 0.75rem;
+  border-radius: 0.8rem;
+  background: color-mix(in oklab, var(--btn-regular-bg) 42%, var(--card-bg));
+  border: 1px solid var(--line-divider);
+}
+
+.stat-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 0.65rem;
+  color: var(--sc, var(--primary));
+  background: color-mix(in srgb, var(--sc, #3b82f6) 15%, transparent);
+}
+
+.stat-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.stat-value {
+  font-size: 19px;
+  font-weight: 800;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.stat-sub {
+  margin-top: 0.1rem;
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--text-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adm-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1rem;
+  margin-left: 0.6rem;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--primary);
+  white-space: nowrap;
+}
+
+.adm-more:hover {
+  text-decoration: underline;
+}
+
+.adm-list {
+  padding: 0.2rem 0.9rem 0.35rem;
+}
+
+.adm-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  padding: 0.55rem 0.15rem;
+  border-bottom: 1px dashed var(--line-divider);
+  border-radius: 0.4rem;
+  transition: background-color 0.15s;
+}
+
+.adm-row:last-child {
+  border-bottom: none;
+}
+
+.adm-row:hover {
+  background: color-mix(in oklab, var(--primary-soft) 45%, transparent);
+}
+
+.adm-row:hover .adm-row-title {
+  color: var(--primary);
+}
+
+.adm-dot {
+  flex-shrink: 0;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+}
+
+.adm-row-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.adm-row-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 0.15s;
+}
+
+.adm-row-excerpt {
+  font-weight: 500;
+}
+
+.adm-row-meta {
+  font-size: 11px;
+  color: var(--text-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adm-row-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.adm-flags {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 0.22rem;
+  white-space: nowrap;
+}
+
+.flag-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  height: 1.15rem;
+  padding: 0 0.32rem;
+  border-radius: 0.3rem;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.flag-pin {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.flag-essence {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.16);
+}
+
+[data-theme="dark"] .flag-essence {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.18);
+}
+
+.flag-lock {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.13);
+}
+
+[data-theme="dark"] .flag-lock {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.18);
+}
+
+.flag-none {
+  display: inline-flex;
+  align-items: center;
+  height: 1.15rem;
+  padding: 0 0.32rem;
+  font-size: 10.5px;
+  color: var(--text-4);
+}
+
+.role-user {
+  color: var(--text-2);
+  background: var(--btn-regular-bg);
+}
+
+.adm-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.6rem 1rem;
+  border-bottom: 1px solid var(--line-divider);
+}
+
+.adm-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 11rem;
+  min-width: 0;
+  max-width: 21rem;
+}
+
+.adm-search > .icon {
+  position: absolute;
+  left: 0.65rem;
+  color: var(--text-3);
+  pointer-events: none;
+}
+
+.adm-search input {
+  width: 100%;
+  height: 2.05rem;
+  padding: 0 0.7rem 0 2rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--line-divider);
+  background: color-mix(in oklab, var(--btn-regular-bg) 45%, var(--card-bg));
+  color: var(--text-1);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.adm-search input::placeholder {
+  color: var(--text-4);
+}
+
+.adm-search input:focus {
+  border-color: var(--primary-border-soft);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.adm-toolbar-note {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-4);
+}
+
+.adm-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.adm-table {
+  width: 100%;
+  min-width: 600px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.adm-table-users {
+  min-width: 520px;
+}
+
+.adm-table th {
+  padding: 0.5rem 0.5rem;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+  white-space: nowrap;
+  background: color-mix(in oklab, var(--btn-regular-bg) 35%, var(--card-bg));
+  border-bottom: 1px solid var(--line-divider);
+}
+
+.adm-table th:first-child,
+.adm-table td:first-child {
+  padding-left: 1rem;
+}
+
+.adm-table th:last-child,
+.adm-table td:last-child {
+  padding-right: 1rem;
+}
+
+.adm-table td {
+  padding: 0.55rem 0.5rem;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--line-divider);
+}
+
+.adm-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.adm-table tbody tr {
+  transition: background-color 0.15s;
+}
+
+.adm-table tbody tr:hover {
+  background: color-mix(in oklab, var(--primary-soft) 35%, transparent);
+}
+
+.adm-col-title {
+  overflow: hidden;
+}
+
+.adm-title {
+  display: block;
+  font-weight: 600;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 0.15s;
+}
+
+.adm-title:hover {
+  color: var(--primary);
+}
+
+.adm-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.22rem;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.adm-sub-inline {
+  font-size: 10.5px;
+  color: var(--text-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adm-sub {
+  display: block;
+  margin-top: 0.1rem;
+  font-size: 10.5px;
+  color: var(--text-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adm-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 100%;
+  color: var(--text-2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.adm-author > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adm-author:hover {
+  color: var(--primary);
+}
+
+.adm-nums {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  max-width: 100%;
+  color: var(--text-3);
+  font-size: 11.5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.adm-nums > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+.adm-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+.adm-user-actions {
+  gap: 0.3rem;
+}
+
+.adm-time {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.icon-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.85rem;
+  height: 1.85rem;
+  border-radius: 0.5rem;
+  color: var(--text-3);
+  transition: background-color 0.15s, color 0.15s, transform 0.1s;
+}
+
+.icon-act:hover {
+  background: var(--btn-regular-bg);
+  color: var(--primary);
+}
+
+.icon-act:active {
+  transform: scale(0.92);
+}
+
+.icon-act.active {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.icon-act.danger:hover {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.12);
+}
+
+[data-theme="dark"] .icon-act.danger:hover {
+  color: #fca5a5;
+}
+
+.adm-user-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.adm-user-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.adm-user-line {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.adm-user-name {
+  font-weight: 700;
+  color: var(--text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adm-user-name:hover {
+  color: var(--primary);
+}
+
+.adm-user-bio {
+  width: 100%;
+  font-size: 11px;
+  color: var(--text-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adm-self-tag {
+  font-size: 11px;
+  color: var(--text-4);
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .adm-back {
+    margin-left: 0;
+  }
+
+  .adm-tabs {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .adm-tabs .feed-tab {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .adm-toolbar-note {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
 /* ------------------------------- 入场动画 ------------------------------- */
 
 #main > *,

@@ -216,6 +216,99 @@ section('个人资料 / 退出')
   check('退出后会话失效', me.data.user === null)
 }
 
+/* ---------------- 管理后台 ---------------- */
+section('管理后台 / 权限 / 用户管理')
+{
+  const testUserB = `测试乙${stamp}`
+  const regB = await req('/api/auth/register', { method: 'POST', body: { username: testUserB, password: testPass } })
+  check('注册第二个测试用户成功', regB.status === 201 && regB.cookie.startsWith('xy_sid='))
+  const cookieB = regB.cookie
+  const idB = regB.data.user.id
+
+  const anon = await req('/api/admin/overview')
+  check('未登录访问管理后台被拒绝 401', anon.status === 401)
+  const noAdmin1 = await req('/api/admin/overview', { cookie: cookieB })
+  check('普通用户访问概览被拒绝 403', noAdmin1.status === 403)
+  const noAdmin2 = await req('/api/admin/users', { cookie: cookieB })
+  check('普通用户访问用户列表被拒绝 403', noAdmin2.status === 403)
+
+  const ov = await req('/api/admin/overview', { cookie: adminCookie })
+  check(
+    '管理员概览：统计正确（12 用户 / 31 主题 / 1 管理员）',
+    ov.status === 200 && ov.data.stats?.users === 12 && ov.data.stats?.threads === 31 && ov.data.stats?.admins === 1,
+    JSON.stringify(ov.data.stats)
+  )
+  check('概览包含最新主题 / 用户 / 回复', ov.data.recentThreads?.length === 6 && ov.data.recentUsers?.length === 6 && ov.data.recentReplies?.length === 6)
+
+  const at = await req('/api/admin/threads', { cookie: adminCookie })
+  check('管理员主题列表：15 条 / 共 31', at.status === 200 && at.data.items?.length === 15 && at.data.total === 31 && at.data.pages === 3)
+  check('主题列表包含版块与作者字段', typeof at.data.items?.[0]?.board?.name === 'string' && typeof at.data.items?.[0]?.author?.username === 'string')
+  const atq = await req('/api/admin/threads?q=' + encodeURIComponent('Cloudflare'), { cookie: adminCookie })
+  check('后台按关键词筛选主题', atq.status === 200 && atq.data.total >= 2 && atq.data.items.every((t) => t.title.toLowerCase().includes('cloudflare')))
+  const atq2 = await req('/api/admin/threads?q=' + encodeURIComponent('云帆'), { cookie: adminCookie })
+  check('后台按作者用户名筛选主题', atq2.status === 200 && atq2.data.total >= 1 && atq2.data.items.every((t) => t.author.username === '云帆'))
+
+  const au = await req('/api/admin/users', { cookie: adminCookie })
+  const adminRow = au.data.items?.find((u) => u.username === '羡鱼')
+  check('用户列表：12 位且含管理员与测试账号', au.status === 200 && au.data.total === 12 && adminRow?.role === 'admin' && au.data.items?.some((u) => u.username === testUserB))
+  check('用户列表包含内容统计字段', typeof adminRow?.threads === 'number' && typeof adminRow?.replies === 'number')
+  const auq = await req('/api/admin/users?q=' + encodeURIComponent(testUserB), { cookie: adminCookie })
+  check('后台按用户名搜索', auq.status === 200 && auq.data.total === 1 && auq.data.items[0].id === idB)
+
+  const badRole = await req(`/api/admin/users/${idB}`, { method: 'PATCH', cookie: adminCookie, body: { role: 'superman' } })
+  check('非法角色参数被拒绝 400', badRole.status === 400)
+  const promoLack = await req(`/api/admin/users/${idB}`, { method: 'PATCH', cookie: cookieB, body: { role: 'admin' } })
+  check('普通用户自行提升权限被拒绝 403', promoLack.status === 403)
+
+  const promo = await req(`/api/admin/users/${idB}`, { method: 'PATCH', cookie: adminCookie, body: { role: 'admin' } })
+  check('管理员将用户设为管理员', promo.status === 200 && promo.data.user?.role === 'admin')
+  const meB = await req('/api/auth/me', { cookie: cookieB })
+  check('角色变更立即生效', meB.data.user?.role === 'admin')
+  const bAdmin = await req('/api/admin/overview', { cookie: cookieB })
+  check('新管理员可以访问后台', bAdmin.status === 200)
+
+  const demote = await req(`/api/admin/users/${idB}`, { method: 'PATCH', cookie: adminCookie, body: { role: 'user' } })
+  check('管理员取消对方管理员身份', demote.status === 200 && demote.data.user?.role === 'user')
+  const bNoAdmin = await req('/api/admin/users', { cookie: cookieB })
+  check('被取消后立即失去后台权限 403', bNoAdmin.status === 403)
+
+  const selfDemote = await req('/api/admin/users/1', { method: 'PATCH', cookie: adminCookie, body: { role: 'user' } })
+  check('管理员不能取消自己的身份 400', selfDemote.status === 400)
+  const selfDelete = await req('/api/admin/users/1', { method: 'DELETE', cookie: adminCookie })
+  check('管理员不能删除自己 400', selfDelete.status === 400)
+  const delByUser = await req('/api/admin/users/2', { method: 'DELETE', cookie: cookieB })
+  check('普通用户删除他人被拒绝 403', delByUser.status === 403)
+  const del404 = await req('/api/admin/users/99999', { method: 'DELETE', cookie: adminCookie })
+  check('删除不存在的用户 404', del404.status === 404)
+
+  // 级联删除：B 发主题 + 在主题 2 下回复，然后管理员删除 B
+  const t2before = await req('/api/threads/2')
+  const beforeCount = t2before.data.thread.replies_count
+  const bThread = await req('/api/threads', { method: 'POST', cookie: cookieB, body: { board: 'chat', title: '【冒烟测试】待删除用户发布的主题', content: '正文内容' } })
+  check('测试用户 B 发帖成功', bThread.status === 201)
+  const bReply = await req('/api/threads/2/replies', { method: 'POST', cookie: cookieB, body: { content: '用户 B 在主题 2 下的回复' } })
+  check('测试用户 B 回复主题 2 成功', bReply.status === 201 && bReply.data.reply.floor === beforeCount + 1)
+
+  const delUser = await req(`/api/admin/users/${idB}`, { method: 'DELETE', cookie: adminCookie })
+  check('管理员删除用户成功并返回清理的主题数', delUser.status === 200 && delUser.data.ok === true && delUser.data.deletedThreads === 1)
+  const goneThread = await req(`/api/threads/${bThread.data.id}`)
+  check('被删用户的主题随之删除 404', goneThread.status === 404)
+  const t2after = await req('/api/threads/2')
+  check(
+    '被删用户在他人主题下的回复被移除且楼层重排',
+    t2after.data.thread.replies_count === beforeCount &&
+      t2after.data.replies.length === beforeCount &&
+      t2after.data.replies.every((r, i) => r.floor === i + 1),
+    `count=${t2after.data.thread.replies_count} replies=${t2after.data.replies.length}`
+  )
+  const meBAfter = await req('/api/auth/me', { cookie: cookieB })
+  check('被删用户的会话立即失效', meBAfter.data.user === null)
+  const userGone = await req('/api/users/' + encodeURIComponent(testUserB))
+  check('被删用户的个人主页 404', userGone.status === 404)
+  const searchGone = await req('/api/admin/users?q=' + encodeURIComponent(testUserB), { cookie: adminCookie })
+  check('用户列表中不再出现被删用户', searchGone.data.total === 0)
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`)
 if (fail) {
   console.log('失败项：')

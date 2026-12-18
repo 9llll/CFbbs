@@ -61,6 +61,7 @@ function renderNavAuth() {
       <div class="panel-sep"></div>
       <a class="panel-item" href="/u/${encodeURIComponent(u.username)}" data-link role="menuitem">${icon('user', 15)}个人主页</a>
       <a class="panel-item" href="/new" data-link role="menuitem">${icon('pen-line', 15)}发布主题</a>
+      ${u.role === 'admin' ? `<a class="panel-item" href="/admin" data-link role="menuitem">${icon('shield', 15)}管理后台</a>` : ''}
       <button class="panel-item danger" type="button" data-action="logout" role="menuitem">${icon('log-out', 15)}退出登录</button>
     </div>
   </div>`
@@ -121,6 +122,7 @@ function renderDrawer() {
     ? `<div class="drawer-user">${avatarHtml(u, 38)}<div><b>${escapeHtml(u.username)}</b><span>${u.role === 'admin' ? '管理员' : '社区成员'}</span></div></div>
        <a class="drawer-link" href="/new" data-link>${icon('pen-line', 16)}发布主题</a>
        <a class="drawer-link" href="/u/${encodeURIComponent(u.username)}" data-link>${icon('user', 16)}个人主页</a>
+       ${u.role === 'admin' ? `<a class="drawer-link" href="/admin" data-link>${icon('shield', 16)}管理后台</a>` : ''}
        <button class="drawer-link danger" type="button" data-action="logout">${icon('log-out', 16)}退出登录</button>`
     : `<div class="drawer-auth">
          <a class="btn btn-primary" href="/login" data-link>登录</a>
@@ -204,6 +206,7 @@ function parseRoute() {
   if (pathname === '/login') return { name: 'auth', mode: 'login', query }
   if (pathname === '/register') return { name: 'auth', mode: 'register', query }
   if (pathname === '/search') return { name: 'search', query }
+  if (pathname === '/admin') return { name: 'admin', query }
   return { name: 'notfound', query }
 }
 
@@ -241,9 +244,9 @@ async function renderRoute({ scrollTop = true } = {}) {
   closeDrawer()
   if (scrollTop) window.scrollTo(0, 0)
 
-  // 未登录访问发布页 → 去登录
-  if (route.name === 'new' && !state.user) {
-    const next = encodeURIComponent(location.pathname + location.search)
+  // 未登录访问发布页 / 管理后台 → 去登录
+  if ((route.name === 'new' || route.name === 'admin') && !state.user) {
+    const next = encodeURIComponent(route.name === 'admin' ? '/admin' + (location.search || '') : location.pathname + location.search)
     history.replaceState(null, '', `/login?next=${next}`)
     route = parseRoute()
   }
@@ -264,6 +267,7 @@ async function renderRoute({ scrollTop = true } = {}) {
     else if (route.name === 'new') view = views.renderCompose({ query: route.query })
     else if (route.name === 'auth') view = views.renderAuth({ mode: route.mode, query: route.query })
     else if (route.name === 'search') view = await views.renderSearch({ query: route.query })
+    else if (route.name === 'admin') view = await views.renderAdmin({ query: route.query })
     else view = views.renderNotFound()
   } catch (err) {
     if (token !== renderToken) return
@@ -271,6 +275,8 @@ async function renderRoute({ scrollTop = true } = {}) {
       view = views.renderNotFound('这篇主题不存在，可能已被删除。')
     } else if (err && err.status === 404 && route.name === 'user') {
       view = views.renderNotFound('这位用户不存在，可能用户名有误。')
+    } else if (err && err.status === 403 && route.name === 'admin') {
+      view = views.renderAdminForbidden()
     } else {
       console.error('[route]', err)
       view = views.renderErrorView(err && err.message)
@@ -415,9 +421,46 @@ async function deleteThread(id) {
     await api(`/threads/${id}`, { method: 'DELETE' })
     toast('主题已删除', 'success')
     await refreshMeta()
-    navigate('/')
+    if (parseRoute().name === 'admin') await reloadRoute()
+    else navigate('/')
   } catch (err) {
     toast(err.message || '删除失败', 'error')
+  }
+}
+
+async function adminSetRole(btn) {
+  const id = btn.dataset.id
+  const name = btn.dataset.name || ''
+  const role = btn.dataset.role
+  const label = role === 'admin' ? `确定将「${name}」设为管理员吗？对方将可以置顶、加精、锁定和删除任意内容。` : `确定取消「${name}」的管理员身份吗？`
+  if (!window.confirm(label)) return
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  try {
+    await api(`/admin/users/${id}`, { method: 'PATCH', body: { role } })
+    toast(role === 'admin' ? `已将 ${name} 设为管理员` : `已取消 ${name} 的管理员身份`, 'success')
+    await reloadRoute()
+  } catch (err) {
+    toast(err.message || '操作失败', 'error')
+  } finally {
+    delete btn.dataset.busy
+  }
+}
+
+async function adminDeleteUser(btn) {
+  const { id, name = '', threads = '0', replies = '0' } = btn.dataset
+  const extra = Number(threads) + Number(replies) > 0 ? `其名下的 ${threads} 篇主题、${replies} 条回复及所有点赞也会一并删除，` : '该账号的登录会话会被立即清空，'
+  if (!window.confirm(`确定删除用户「${name}」吗？${extra}且无法恢复。`)) return
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  try {
+    await api(`/admin/users/${id}`, { method: 'DELETE' })
+    toast(`用户 ${name} 已删除`, 'success')
+    refreshMeta()
+    await reloadRoute()
+  } catch (err) {
+    toast(err.message || '删除失败', 'error')
+    delete btn.dataset.busy
   }
 }
 
@@ -483,7 +526,7 @@ async function doLogout() {
   closeDropdowns()
   closeDrawer()
   toast('已退出登录', 'success')
-  if (parseRoute().name === 'new') navigate('/', { replace: true })
+  if (parseRoute().name === 'new' || parseRoute().name === 'admin') navigate('/', { replace: true })
   else await reloadRoute()
   refreshMeta()
 }
@@ -661,6 +704,12 @@ function bindEvents() {
       case 'admin-flag':
         await adminFlag(actionEl)
         break
+      case 'admin-role':
+        await adminSetRole(actionEl)
+        break
+      case 'admin-delete-user':
+        await adminDeleteUser(actionEl)
+        break
       case 'copy-link': {
         const ok = await copyText(location.href)
         toast(ok ? '链接已复制到剪贴板' : '复制失败，请手动复制地址栏链接', ok ? 'success' : 'error')
@@ -707,6 +756,12 @@ function bindEvents() {
         return
       }
       navigate(buildQuery('/search', { q }))
+    } else if (form.id === 'admin-thread-search') {
+      e.preventDefault()
+      navigate(buildQuery('/admin', { tab: 'threads', q: form.q.value.trim() }))
+    } else if (form.id === 'admin-user-search') {
+      e.preventDefault()
+      navigate(buildQuery('/admin', { tab: 'users', q: form.q.value.trim() }))
     }
   })
 

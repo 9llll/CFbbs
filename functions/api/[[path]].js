@@ -289,6 +289,212 @@ async function handleDeleteThread(env, id, user) {
   return json({ ok: true })
 }
 
+/* ------------------------------- 管理后台（仅管理员） ------------------------------- */
+
+async function handleAdminOverview(env) {
+  const today = startOfTodayCST()
+  const [statsRow, recentThreadsRes, recentUsersRes, recentRepliesRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM threads) AS threads,
+              (SELECT COUNT(*) FROM replies) AS replies,
+              (SELECT COUNT(*) FROM users) AS users,
+              (SELECT COUNT(*) FROM users WHERE role = 'admin') AS admins,
+              (SELECT COUNT(*) FROM likes) AS likes,
+              (SELECT COUNT(*) FROM threads WHERE created_at >= ?) AS today_threads,
+              (SELECT COUNT(*) FROM replies WHERE created_at >= ?) AS today_replies,
+              (SELECT COUNT(*) FROM users WHERE created_at >= ?) AS today_users`
+    )
+      .bind(today, today, today)
+      .first(),
+    env.DB.prepare(
+      `SELECT t.id, t.title, t.is_pinned, t.is_essence, t.is_locked, t.replies_count, t.created_at,
+              b.name AS board_name, b.color AS board_color, u.username AS author_username, u.color AS author_color
+       FROM threads t JOIN boards b ON b.id = t.board_id JOIN users u ON u.id = t.user_id
+       ORDER BY t.created_at DESC, t.id DESC LIMIT 6`
+    ).all(),
+    env.DB.prepare(
+      `SELECT u.id, u.username, u.role, u.color, u.created_at,
+              (SELECT COUNT(*) FROM threads t WHERE t.user_id = u.id) AS threads,
+              (SELECT COUNT(*) FROM replies r WHERE r.user_id = u.id) AS replies
+       FROM users u ORDER BY u.created_at DESC, u.id DESC LIMIT 6`
+    ).all(),
+    env.DB.prepare(
+      `SELECT r.id, r.content, r.created_at, r.thread_id, r.floor, u.username, u.color, t.title AS thread_title
+       FROM replies r JOIN users u ON u.id = r.user_id JOIN threads t ON t.id = r.thread_id
+       ORDER BY r.created_at DESC, r.id DESC LIMIT 6`
+    ).all(),
+  ])
+
+  return json({
+    stats: {
+      threads: statsRow?.threads ?? 0,
+      replies: statsRow?.replies ?? 0,
+      users: statsRow?.users ?? 0,
+      admins: statsRow?.admins ?? 0,
+      likes: statsRow?.likes ?? 0,
+      todayThreads: statsRow?.today_threads ?? 0,
+      todayReplies: statsRow?.today_replies ?? 0,
+      todayUsers: statsRow?.today_users ?? 0,
+    },
+    recentThreads: (recentThreadsRes.results || []).map((r) => ({
+      id: r.id, title: r.title, is_pinned: !!r.is_pinned, is_essence: !!r.is_essence, is_locked: !!r.is_locked,
+      replies_count: r.replies_count, created_at: r.created_at, board_name: r.board_name, board_color: r.board_color,
+      author: { username: r.author_username, color: r.author_color },
+    })),
+    recentUsers: (recentUsersRes.results || []).map((u) => ({
+      id: u.id, username: u.username, role: u.role, color: u.color, created_at: u.created_at,
+      threads: u.threads, replies: u.replies,
+    })),
+    recentReplies: (recentRepliesRes.results || []).map((r) => ({
+      id: r.id, thread_id: r.thread_id, thread_title: r.thread_title, floor: r.floor,
+      excerpt: cleanText(r.content, 80), created_at: r.created_at, author: { username: r.username, color: r.color },
+    })),
+  })
+}
+
+async function handleAdminThreads(env, url) {
+  const p = url.searchParams
+  const page = pageParam(p.get('page'))
+  const limit = 15
+  const q = cleanLine(p.get('q') || '', 40)
+  const where = []
+  const binds = []
+  if (q) {
+    const like = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`
+    where.push("(t.title LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\')")
+    binds.push(like, like)
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+  const from = 'FROM threads t JOIN boards b ON b.id = t.board_id JOIN users u ON u.id = t.user_id'
+  const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS c ${from} ${whereSql}`).bind(...binds).first()
+  const total = totalRow?.c ?? 0
+  const pages = Math.max(1, Math.ceil(total / limit))
+  const safePage = Math.min(page, pages)
+  const listRes = await env.DB.prepare(
+    `SELECT t.id, t.title, t.is_pinned, t.is_essence, t.is_locked, t.views, t.likes, t.replies_count, t.created_at,
+            b.name AS board_name, b.slug AS board_slug, b.color AS board_color,
+            u.username AS author_username, u.color AS author_color
+     ${from} ${whereSql} ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`
+  )
+    .bind(...binds, limit, (safePage - 1) * limit)
+    .all()
+
+  return json({
+    items: (listRes.results || []).map((r) => ({
+      id: r.id, title: r.title, is_pinned: !!r.is_pinned, is_essence: !!r.is_essence, is_locked: !!r.is_locked,
+      views: r.views, likes: r.likes, replies_count: r.replies_count, created_at: r.created_at,
+      board: { name: r.board_name, slug: r.board_slug, color: r.board_color },
+      author: { username: r.author_username, color: r.author_color },
+    })),
+    page: safePage,
+    pages,
+    total,
+    pageSize: limit,
+  })
+}
+
+async function handleAdminUsers(env, url) {
+  const p = url.searchParams
+  const page = pageParam(p.get('page'))
+  const limit = 12
+  const q = cleanLine(p.get('q') || '', 24)
+  const where = []
+  const binds = []
+  if (q) {
+    const like = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`
+    where.push("u.username LIKE ? ESCAPE '\\'")
+    binds.push(like)
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+  const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS c FROM users u ${whereSql}`).bind(...binds).first()
+  const total = totalRow?.c ?? 0
+  const pages = Math.max(1, Math.ceil(total / limit))
+  const safePage = Math.min(page, pages)
+  const listRes = await env.DB.prepare(
+    `SELECT u.id, u.username, u.role, u.color, u.bio, u.created_at, u.last_seen_at,
+            (SELECT COUNT(*) FROM threads t WHERE t.user_id = u.id) AS threads,
+            (SELECT COUNT(*) FROM replies r WHERE r.user_id = u.id) AS replies
+     FROM users u ${whereSql} ORDER BY u.id ASC LIMIT ? OFFSET ?`
+  )
+    .bind(...binds, limit, (safePage - 1) * limit)
+    .all()
+
+  return json({
+    items: (listRes.results || []).map((u) => ({
+      id: u.id, username: u.username, role: u.role, color: u.color, bio: u.bio || '',
+      created_at: u.created_at, last_seen_at: u.last_seen_at || u.created_at,
+      threads: u.threads, replies: u.replies,
+    })),
+    page: safePage,
+    pages,
+    total,
+    pageSize: limit,
+  })
+}
+
+async function handleAdminUpdateUser(env, request, id, actor) {
+  const body = await readBody(request)
+  const role = body.role === 'admin' ? 'admin' : body.role === 'user' ? 'user' : null
+  if (!role) return fail('角色参数不正确')
+  const target = await env.DB.prepare('SELECT id, username, role FROM users WHERE id = ?').bind(id).first()
+  if (!target) return fail('用户不存在', 404)
+  if (target.id === actor.id && role !== 'admin') return fail('不能取消自己的管理员身份', 400)
+  if (target.role === 'admin' && role === 'user') {
+    const c = await env.DB.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'").first()
+    if ((c?.c ?? 0) <= 1) return fail('至少需要保留一名管理员', 400)
+  }
+  if (target.role !== role) {
+    await env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(role, id).run()
+  }
+  return json({ ok: true, user: { id: target.id, username: target.username, role } })
+}
+
+async function handleAdminDeleteUser(env, id, actor) {
+  const target = await env.DB.prepare('SELECT id, username, role FROM users WHERE id = ?').bind(id).first()
+  if (!target) return fail('用户不存在', 404)
+  if (target.id === actor.id) return fail('不能删除自己的账号', 400)
+  if (target.role === 'admin') {
+    const c = await env.DB.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'").first()
+    if ((c?.c ?? 0) <= 1) return fail('至少需要保留一名管理员', 400)
+  }
+
+  const ownIds = ((await env.DB.prepare('SELECT id FROM threads WHERE user_id = ?').bind(id).all()).results || []).map((r) => r.id)
+  const affectedIds = ((await env.DB.prepare('SELECT DISTINCT thread_id FROM replies WHERE user_id = ?').bind(id).all()).results || [])
+    .map((r) => r.thread_id)
+    .filter((tid) => !ownIds.includes(tid))
+  const ownPh = ownIds.map(() => '?').join(',')
+
+  const stmts = [
+    env.DB.prepare('DELETE FROM likes WHERE user_id = ?').bind(id),
+    env.DB.prepare(
+      `DELETE FROM likes WHERE target_type = 'reply'
+       AND target_id IN (SELECT id FROM replies WHERE user_id = ?${ownIds.length ? ` OR thread_id IN (${ownPh})` : ''})`
+    ).bind(id, ...ownIds),
+  ]
+  if (ownIds.length) {
+    stmts.push(env.DB.prepare(`DELETE FROM likes WHERE target_type = 'thread' AND target_id IN (${ownPh})`).bind(...ownIds))
+    stmts.push(env.DB.prepare(`DELETE FROM thread_tags WHERE thread_id IN (${ownPh})`).bind(...ownIds))
+  }
+  stmts.push(env.DB.prepare('DELETE FROM replies WHERE user_id = ?').bind(id))
+  if (ownIds.length) {
+    stmts.push(env.DB.prepare(`DELETE FROM replies WHERE thread_id IN (${ownPh})`).bind(...ownIds))
+    stmts.push(env.DB.prepare(`DELETE FROM threads WHERE id IN (${ownPh})`).bind(...ownIds))
+  }
+  stmts.push(env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id))
+  stmts.push(env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id))
+  await env.DB.batch(stmts)
+
+  // 该用户在其他主题下的回复被移除后，重排剩余楼层并校正回复数
+  for (const tid of affectedIds) {
+    const rows = (await env.DB.prepare('SELECT id FROM replies WHERE thread_id = ? ORDER BY floor ASC, id ASC').bind(tid).all()).results || []
+    const ops = rows.map((r, i) => env.DB.prepare('UPDATE replies SET floor = ? WHERE id = ?').bind(i + 1, r.id))
+    ops.push(env.DB.prepare('UPDATE threads SET replies_count = ? WHERE id = ?').bind(rows.length, tid))
+    await env.DB.batch(ops)
+  }
+
+  return json({ ok: true, deletedThreads: ownIds.length })
+}
+
 /* ------------------------------- 回复 ------------------------------- */
 
 async function handleCreateReply(env, request, id, user) {
@@ -481,6 +687,24 @@ export async function onRequest(context) {
   }
 
   try {
+    // ---- 管理后台（仅管理员） ----
+    if (path === '/admin' || path.startsWith('/admin/')) {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('请先登录后再操作', 401)
+      if (user.role !== 'admin') return fail('仅管理员可以访问管理后台', 403)
+      if (path === '/admin/overview' && method === 'GET') return await handleAdminOverview(env)
+      if (path === '/admin/threads' && method === 'GET') return await handleAdminThreads(env, url)
+      if (path === '/admin/users' && method === 'GET') return await handleAdminUsers(env, url)
+      const am = path.match(/^\/admin\/users\/(\d{1,10})$/)
+      if (am) {
+        const id = parseInt(am[1], 10)
+        if (method === 'PATCH') return await handleAdminUpdateUser(env, request, id, user)
+        if (method === 'DELETE') return await handleAdminDeleteUser(env, id, user)
+        return fail('不支持的请求方法', 405)
+      }
+      return fail('接口不存在', 404)
+    }
+
     // ---- 公共只读 ----
     if (path === '/meta' && method === 'GET') return await handleMeta(env)
     if (path === '/threads' && method === 'GET') return await handleListThreads(env, url)
