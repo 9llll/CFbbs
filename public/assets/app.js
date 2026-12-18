@@ -3,7 +3,7 @@ import { api } from './api.js'
 import { icon, brandMark } from './icons.js'
 import { escapeHtml, avatarHtml, buildQuery, toast } from './util.js'
 import { renderMarkdown } from './markdown.js'
-import { state, setUser } from './store.js'
+import { state, setUser, setViewMode } from './store.js'
 import * as views from './views.js'
 
 const THEME_KEY = 'xy-theme'
@@ -727,6 +727,13 @@ function bindEvents() {
       case 'toggle-tags':
         toggleTags(actionEl)
         break
+      case 'set-view': {
+        const mode = actionEl.dataset.view === 'list' ? 'list' : 'card'
+        if (state.view === mode) break
+        setViewMode(mode)
+        await reloadRoute()
+        break
+      }
       case 'reload':
         reloadRoute()
         break

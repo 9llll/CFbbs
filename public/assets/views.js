@@ -6,7 +6,7 @@ import {
   buildQuery, rgba, mixHex, readableText,
 } from './util.js'
 import { renderMarkdown } from './markdown.js'
-import { state } from './store.js'
+import { state, getViewMode } from './store.js'
 
 /* ================================ 公共组件 ================================ */
 
@@ -59,6 +59,46 @@ export function threadCard(t) {
       </div>
     </div>
   </a>`
+}
+
+/* 列表视图：一行一帖，含缩略封面、摘要与统计 */
+export function threadRow(t) {
+  const excerpt = (t.excerpt || '').replace(/\s+/g, ' ').trim()
+  return `<a class="t-row" href="/t/${t.id}" data-link>
+    <div class="t-row-cover">${coverHtml(t)}</div>
+    <div class="t-row-main">
+      <h3 class="t-row-title">${escapeHtml(t.title)}</h3>
+      ${excerpt ? `<p class="t-row-excerpt">${escapeHtml(excerpt)}</p>` : ''}
+      <div class="t-row-meta">
+        <span class="t-author">
+          ${avatarHtml(t.author, 18)}
+          <span class="t-author-name">${escapeHtml(t.author.username)}</span>
+        </span>
+        <span class="chip" style="--chip:${escapeHtml(t.board.color)}">${escapeHtml(t.board.name)}</span>
+        <span class="t-date">${fmtDate(t.created_at)}</span>
+        <span class="t-row-stats">
+          <span title="回复数">${icon('message-circle', 13)}${compactNumber(t.replies_count)}</span>
+          <span title="浏览量">${icon('eye', 13)}${compactNumber(t.views)}</span>
+          <span title="点赞数">${icon('thumbs-up', 13)}${compactNumber(t.likes)}</span>
+        </span>
+      </div>
+    </div>
+  </a>`
+}
+
+/* 按当前偏好输出卡片网格或列表 */
+function threadCollection(items) {
+  if (getViewMode() === 'list') {
+    return `<div class="thread-list">${items.map(threadRow).join('')}</div>`
+  }
+  return `<div class="thread-grid">${items.map(threadCard).join('')}</div>`
+}
+
+function viewSwitchHtml() {
+  const mode = getViewMode()
+  const btn = (key, iconName, label) =>
+    `<button type="button" class="view-btn${mode === key ? ' active' : ''}" data-action="set-view" data-view="${key}" aria-pressed="${mode === key}" title="${label}" aria-label="${label}">${icon(iconName, 15)}</button>`
+  return `<div class="view-switch feed-view" role="group" aria-label="显示方式">${btn('card', 'layout-grid', '卡片视图')}${btn('list', 'list', '列表视图')}</div>`
 }
 
 function pager(page, pages, buildHref) {
@@ -273,7 +313,7 @@ export async function renderHome({ query }) {
       : ''
 
   const grid = data.items.length
-    ? `<div class="thread-grid">${data.items.map(threadCard).join('')}</div>`
+    ? threadCollection(data.items)
     : emptyState(
         'inbox',
         '这里还没有主题',
@@ -287,6 +327,7 @@ export async function renderHome({ query }) {
       <h1 class="head-title">${escapeHtml(title)}</h1>
       <div class="feed-tabs" aria-label="排序方式">${tabs}</div>
       <span class="head-meta">共 ${data.total} 帖 · 第 ${data.page}/${data.pages} 页</span>
+      ${viewSwitchHtml()}
       <a class="btn btn-primary btn-sm feed-new" href="/new${board ? `?board=${encodeURIComponent(board.slug)}` : ''}" data-link>${icon('plus', 14)}发布主题</a>
     </div>
     ${descLine}
@@ -581,13 +622,14 @@ export async function renderSearch({ query }) {
     const qs = new URLSearchParams({ q, page: String(page) })
     const data = await api('/threads?' + qs.toString())
     const grid = data.items.length
-      ? `<div class="thread-grid">${data.items.map(threadCard).join('')}</div>`
+      ? threadCollection(data.items)
       : emptyState('search', '没有找到相关内容', `换个关键词试试，或者把「${q}」发成一篇主题，让大家一起讨论。`, `<a class="btn btn-primary btn-sm" href="/new" data-link>${icon('pen-line', 14)}发布主题</a>`)
     resultHtml = `<section class="card feed search-results">
       <div class="card-head">
         <span class="head-icon">${icon('filter', 16)}</span>
         <h2 class="head-title">搜索结果</h2>
         <span class="head-meta">${data.total ? `找到 ${data.total} 条 · 第 ${data.page}/${data.pages} 页` : '共 0 条'}</span>
+        ${data.total ? viewSwitchHtml() : ''}
       </div>
       ${grid}
       ${pager(data.page, data.pages, (p) => buildQuery('/search', { q, page: p > 1 ? p : '' }))}
@@ -623,7 +665,7 @@ export async function renderUser({ username }) {
   const isMe = state.user && state.user.username === u.username
 
   const threadsHtml = data.threads.length
-    ? `<div class="thread-grid">${data.threads.map(threadCard).join('')}</div>`
+    ? threadCollection(data.threads)
     : emptyState('inbox', '还没有发布主题', isMe ? '写下第一篇主题，和大家分享你的想法。' : '这位朋友还没有发布过主题。', isMe ? `<a class="btn btn-primary btn-sm" href="/new" data-link>${icon('pen-line', 14)}发布主题</a>` : '')
 
   const repliesHtml = data.replies.length
@@ -664,6 +706,7 @@ export async function renderUser({ username }) {
       <span class="head-icon">${icon('layout-grid', 16)}</span>
       <h2 class="head-title">TA 的主题</h2>
       <span class="head-meta">共 ${stats.threads} 篇</span>
+      ${viewSwitchHtml()}
     </div>
     ${threadsHtml}
   </section>
