@@ -694,7 +694,7 @@ let tidE = 0
     cr.status === 200 && cr.data.credits === 2 && rankE > 10 && cr.data.ranking.every((r) => r.credits > 2) && cr.data.checkin.checked_today === true && cr.data.checkin.streak === 1 && cr.data.checkin.total_days === 1,
     JSON.stringify({ c: cr.data.credits, r: rankE, ck: cr.data.checkin })
   )
-  check('积分排行 Top10 与种子一致且不含测试用户', cr.data.ranking.length === 10 && cr.data.ranking[0].username === '阿澈' && cr.data.ranking[0].credits === 92 && cr.data.ranking[0].rank === 1 && cr.data.ranking.every((r) => r.is_me === false))
+  check('积分排行 Top10 与种子一致且不含测试用户', cr.data.ranking.length === 10 && cr.data.ranking[0].username === '羡鱼' && cr.data.ranking[0].credits === 137 && cr.data.ranking[0].rank === 1 && cr.data.ranking.every((r) => r.is_me === false))
   check('签到流水 +2 且原因正确', cr.data.logs.total === 1 && cr.data.logs.items[0].delta === 2 && cr.data.logs.items[0].reason === '每日签到（连续 1 天）')
 
   const regF = await req('/api/auth/register', { method: 'POST', body: { username: testUserF, password: testPass } })
@@ -938,6 +938,209 @@ section('清理 v1.4 测试数据')
   const final1 = await req('/api/meta')
   const final2 = await req('/api/admin/settings', { cookie: adminCookie })
   check('清理后种子数据与站点设置恢复原状', final1.data.stats.threads === 31 && final1.data.links.length === 3 && final1.data.settings.site_name === '羡鱼社区' && final2.data.settings.site_tagline === '分享 · 交流 · 互助' && final2.data.links.length === 3)
+}
+
+/* ---------------- v1.5 资源下载（直接下载 / 积分下载 / 回复下载） ---------------- */
+section('资源下载：种子数据与公开读取')
+{
+  const all = []
+  for (const page of [1, 2]) {
+    const r = await req(`/api/threads?limit=24&page=${page}`)
+    all.push(...(r.data.items || []))
+  }
+  const withRes = all.filter((t) => t.resource)
+  const map = Object.fromEntries(withRes.map((t) => [t.id, `${t.resource.mode}:${t.resource.cost}`]))
+  check(
+    '列表返回 7 个带资源的主题且模式 / 积分正确',
+    all.length === 31 && withRes.length === 7 && map[9] === 'credits:5' && map[12] === 'direct:0' && map[13] === 'reply:0' && map[20] === 'reply:0' && map[22] === 'direct:0' && map[24] === 'credits:10' && map[26] === 'direct:0',
+    JSON.stringify(map)
+  )
+  check('无资源主题的 resource 为 null', all.filter((t) => !t.resource).length === 24)
+
+  const guestC = await req('/api/threads/24')
+  const rc = guestC.data.thread.resource
+  check(
+    '游客查看积分资源：未解锁、不泄露下载地址',
+    !!rc && rc.id === 24 && rc.mode === 'credits' && rc.cost === 10 && rc.unlocked === false && rc.lock_reason === 'credits' && rc.purchased === false && rc.owner === false && rc.url === undefined && rc.downloads >= 57 && rc.name.includes('资源下载主题合集') && rc.note.length > 10,
+    JSON.stringify(rc)
+  )
+  const guestR = await req('/api/threads/13')
+  check('游客查看回复资源：锁定原因 reply 且无地址', guestR.data.thread.resource?.unlocked === false && guestR.data.thread.resource?.lock_reason === 'reply' && guestR.data.thread.resource?.url === undefined)
+  const guestD = await req('/api/threads/22')
+  check('游客查看直接下载资源：直接解锁', guestD.data.thread.resource?.unlocked === true && guestD.data.thread.resource?.lock_reason === null && guestD.data.thread.resource?.url === undefined)
+  const noRes = await req('/api/threads/1')
+  check('未附加资源的主题 resource 为 null', noRes.data.thread.resource === null)
+
+  const adminC = await req('/api/threads/24', { cookie: adminCookie })
+  check('作者 / 管理员查看自己的资源：已解锁并标记 owner', adminC.data.thread.resource?.unlocked === true && adminC.data.thread.resource?.owner === true && adminC.data.thread.resource?.lock_reason === null)
+  const adminOther = await req('/api/threads/9', { cookie: adminCookie })
+  check('管理员查看他人积分资源：免费解锁（非 owner）', adminOther.data.thread.resource?.unlocked === true && adminOther.data.thread.resource?.owner === false && adminOther.data.thread.resource?.purchased === false)
+
+  const buyer = await req('/api/auth/login', { method: 'POST', body: { username: '橘子汽水', password: 'demo1234' } })
+  const boughtC = await req('/api/threads/24', { cookie: buyer.cookie })
+  const boughtR = await req('/api/threads/9', { cookie: buyer.cookie })
+  check(
+    '种子买家查看已兑换资源：purchased / unlocked',
+    buyer.status === 200 && boughtC.data.thread.resource?.unlocked === true && boughtC.data.thread.resource?.purchased === true && boughtC.data.thread.resource?.owner === false && boughtR.data.thread.resource?.unlocked === true && boughtR.data.thread.resource?.purchased === true
+  )
+}
+
+section('资源下载：创建校验、三种下载方式与积分结算')
+const testUserG = `测试庚${stamp}`
+const testUserH = `测试辛${stamp}`
+{
+  const regG = await req('/api/auth/register', { method: 'POST', body: { username: testUserG, password: testPass } })
+  const regH = await req('/api/auth/register', { method: 'POST', body: { username: testUserH, password: testPass } })
+  const cookieG = regG.cookie
+  const cookieH = regH.cookie
+  const idG = regG.data.user?.id || 0
+  const idH = regH.data.user?.id || 0
+  check('注册两个资源测试用户（初始 0 积分）', regG.status === 201 && regH.status === 201 && regG.data.user.credits === 0 && regH.data.user.credits === 0)
+  await req('/api/me/checkin', { method: 'POST', cookie: cookieG }) // G +2
+  await req('/api/me/checkin', { method: 'POST', cookie: cookieH }) // H +2
+
+  // 创建资源时的参数校验（失败不应产生主题）
+  const title = '【冒烟测试】资源下载校验主题'
+  const content = '资源下载校验测试正文内容。'
+  const bads = []
+  bads.push(await req('/api/threads', { method: 'POST', cookie: cookieG, body: { board: 'source', title, content, resource: { name: '   ', url: 'https://example.com/a.zip', mode: 'direct' } } }))
+  bads.push(await req('/api/threads', { method: 'POST', cookie: cookieG, body: { board: 'source', title, content, resource: { name: '坏地址', url: 'javascript:alert(1)', mode: 'direct' } } }))
+  bads.push(await req('/api/threads', { method: 'POST', cookie: cookieG, body: { board: 'source', title, content, resource: { name: '坏模式', url: 'https://example.com/a.zip', mode: 'vip' } } }))
+  bads.push(await req('/api/threads', { method: 'POST', cookie: cookieG, body: { board: 'source', title, content, resource: { name: '零积分', url: 'https://example.com/a.zip', mode: 'credits', cost: 0 } } }))
+  bads.push(await req('/api/threads', { method: 'POST', cookie: cookieG, body: { board: 'source', title, content, resource: { name: '天价积分', url: 'https://example.com/a.zip', mode: 'credits', cost: 1000 } } }))
+  bads.push(await req('/api/threads', { method: 'POST', cookie: cookieG, body: { board: 'source', title, content, resource: { name: '小数积分', url: 'https://example.com/a.zip', mode: 'credits', cost: 1.5 } } }))
+  bads.push(await req('/api/threads', { method: 'POST', cookie: cookieG, body: { board: 'source', title, content, resource: { name: '缺积分', url: 'https://example.com/a.zip', mode: 'credits' } } }))
+  check('非法资源参数被拒绝 400（名称 / 地址 / 模式 / 积分）', bads.every((r) => r.status === 400), bads.map((r) => r.status).join(','))
+  const meta0 = await req('/api/meta')
+  check('校验失败不产生主题或资源（仍为 31 篇）', meta0.data.stats.threads === 31)
+
+  // 创建三种下载方式的主题
+  const t1 = await req('/api/threads', { method: 'POST', cookie: cookieG, body: { board: 'source', title: '【冒烟测试】直接下载资源主题', content: '直接下载测试正文内容。', resource: { name: '冒烟直链资源包', url: 'https://example.com/smoke/direct.zip', mode: 'direct', cost: 99, note: '直接下载测试说明' } } })
+  const t2 = await req('/api/threads', { method: 'POST', cookie: cookieG, body: { board: 'source', title: '【冒烟测试】回复下载资源主题', content: '回复下载测试正文内容。', resource: { name: '冒烟回复解锁资源', url: 'https://example.com/smoke/reply.zip', mode: 'reply', note: '回复后可见下载链接' } } })
+  const t3 = await req('/api/threads', { method: 'POST', cookie: cookieG, body: { board: 'source', title: '【冒烟测试】积分下载资源主题', content: '积分下载测试正文内容。', resource: { name: '冒烟积分兑换资源', url: 'https://example.com/smoke/credits.zip', mode: 'credits', cost: 4, note: '4 积分永久兑换' } } })
+  check('创建三种模式的资源主题成功 201', t1.status === 201 && t2.status === 201 && t3.status === 201 && t1.data.id > 31)
+  const tid1 = t1.data.id
+  const tid2 = t2.data.id
+  const tid3 = t3.data.id
+  const gAfterPost = await req('/api/auth/me', { cookie: cookieG })
+  check('发帖并附加资源仍只加 5 积分（G 共 17）', gAfterPost.data.user.credits === 17)
+
+  const d1 = await req(`/api/threads/${tid1}`, { cookie: cookieG })
+  const r1 = d1.data.thread.resource
+  check(
+    '资源字段完整（非积分模式忽略传入的 cost）',
+    r1 && r1.mode === 'direct' && r1.cost === 0 && r1.name === '冒烟直链资源包' && r1.note === '直接下载测试说明' && r1.downloads === 0 && r1.owner === true && r1.unlocked === true && r1.url === undefined,
+    JSON.stringify(r1)
+  )
+  const r2id = (await req(`/api/threads/${tid2}`, { cookie: cookieG })).data.thread.resource.id
+  const r3id = (await req(`/api/threads/${tid3}`, { cookie: cookieG })).data.thread.resource.id
+
+  // 直接下载：游客与登录用户均可，不计积分
+  const directGuest = await req(`/api/resources/${r1.id}/download`, { method: 'POST' })
+  check(
+    '直接下载：游客可下载并获得地址，下载数 +1',
+    directGuest.status === 200 && directGuest.data.ok === true && directGuest.data.url === 'https://example.com/smoke/direct.zip' && directGuest.data.mode === 'direct' && directGuest.data.charged === 0 && directGuest.data.downloads === 1 && directGuest.data.credits === undefined,
+    JSON.stringify(directGuest.data)
+  )
+  const directH = await req(`/api/resources/${r1.id}/download`, { method: 'POST', cookie: cookieH })
+  check('直接下载：登录用户下载不扣积分', directH.status === 200 && directH.data.charged === 0 && directH.data.credits === 2 && directH.data.downloads === 2)
+  const guestMethod = await req(`/api/resources/${r1.id}/download`)
+  check('资源下载接口仅支持 POST（GET 405）', guestMethod.status === 405)
+  const missingRes = await req('/api/resources/999999/download', { method: 'POST' })
+  check('下载不存在的资源 404', missingRes.status === 404)
+
+  // 回复下载：未回复锁定 → 回复后解锁并可下载
+  const guestReply = await req(`/api/resources/${r2id}/download`, { method: 'POST' })
+  check('回复下载：未登录 401 且提示登录', guestReply.status === 401 && guestReply.data.reason === 'login')
+  const lockedDetail = await req(`/api/threads/${tid2}`, { cookie: cookieH })
+  check('回复下载：未回复时详情锁定且不含地址', lockedDetail.data.thread.resource.unlocked === false && lockedDetail.data.thread.resource.lock_reason === 'reply' && lockedDetail.data.thread.resource.url === undefined && !JSON.stringify(lockedDetail.data.thread.resource).includes('reply.zip'))
+  const replyLocked = await req(`/api/resources/${r2id}/download`, { method: 'POST', cookie: cookieH })
+  check('回复下载：未回复直接下载 403', replyLocked.status === 403 && replyLocked.data.reason === 'reply' && String(replyLocked.data.error).includes('回复'))
+  const rep2 = await req(`/api/threads/${tid2}/replies`, { method: 'POST', cookie: cookieH, body: { content: '回复解锁资源下载，谢谢分享。' } })
+  check('回复资源主题成功（H +1 积分 → 3）', rep2.status === 201 && (await req('/api/auth/me', { cookie: cookieH })).data.user.credits === 3)
+  const unlockedDetail = await req(`/api/threads/${tid2}`, { cookie: cookieH })
+  check('回复后详情解锁（lock_reason 为 null）', unlockedDetail.data.thread.resource.unlocked === true && unlockedDetail.data.thread.resource.lock_reason === null && unlockedDetail.data.thread.resource.purchased === false)
+  const replyOk = await req(`/api/resources/${r2id}/download`, { method: 'POST', cookie: cookieH })
+  check('回复下载：解锁后返回地址且不扣积分', replyOk.status === 200 && replyOk.data.url === 'https://example.com/smoke/reply.zip' && replyOk.data.charged === 0 && replyOk.data.credits === 3 && replyOk.data.downloads === 1)
+
+  // 积分下载：余额不足 → 发帖赚分 → 兑换成功 → 重复下载免费
+  const lockedCredits = await req(`/api/threads/${tid3}`, { cookie: cookieH })
+  check('积分下载：未兑换时详情锁定且不含地址', lockedCredits.data.thread.resource.unlocked === false && lockedCredits.data.thread.resource.lock_reason === 'credits' && lockedCredits.data.thread.resource.purchased === false && !JSON.stringify(lockedCredits.data.thread.resource).includes('credits.zip'))
+  const guestCredits = await req(`/api/resources/${r3id}/download`, { method: 'POST' })
+  check('积分下载：未登录 401 且提示登录', guestCredits.status === 401 && guestCredits.data.reason === 'login')
+  const poor = await req(`/api/resources/${r3id}/download`, { method: 'POST', cookie: cookieH })
+  check(
+    '积分下载：积分不足被拒绝 400（当前 3，需要 4）',
+    poor.status === 400 && poor.data.reason === 'credits' && poor.data.credits === 3 && poor.data.cost === 4 && String(poor.data.error).includes('还差 1') && (await req('/api/auth/me', { cookie: cookieH })).data.user.credits === 3,
+    JSON.stringify(poor.data)
+  )
+  const stillLocked = await req(`/api/threads/${tid3}`, { cookie: cookieH })
+  check('余额不足时不会解锁资源', stillLocked.data.thread.resource.unlocked === false && (await req('/api/auth/me', { cookie: cookieG })).data.user.credits === 17)
+
+  const tH = await req('/api/threads', { method: 'POST', cookie: cookieH, body: { board: 'chat', title: '【冒烟测试】积分下载用户赚积分的主题', content: '为了攒积分兑换资源而发布的主题正文。' } })
+  check('H 发帖 +5 积分（余额 8）', tH.status === 201 && (await req('/api/auth/me', { cookie: cookieH })).data.user.credits === 8)
+
+  const paid = await req(`/api/resources/${r3id}/download`, { method: 'POST', cookie: cookieH })
+  check(
+    '积分下载：首次兑换扣 4 积分并返回下载地址',
+    paid.status === 200 && paid.data.url === 'https://example.com/smoke/credits.zip' && paid.data.charged === 4 && paid.data.credits === 4 && paid.data.downloads === 1,
+    JSON.stringify(paid.data)
+  )
+  const crH1 = await req('/api/me/credits', { cookie: cookieH })
+  const sumH1 = crH1.data.logs.items.reduce((a, l) => a + l.delta, 0)
+  check(
+    '买家积分流水：-4 下载资源，余额与流水一致',
+    crH1.data.credits === 4 && crH1.data.logs.total === 4 && crH1.data.logs.items[0].delta === -4 && crH1.data.logs.items[0].reason === '下载资源：冒烟积分兑换资源' && sumH1 === 4,
+    JSON.stringify({ c: crH1.data.credits, t: crH1.data.logs.total, top: crH1.data.logs.items[0] })
+  )
+  const crG1 = await req('/api/me/credits', { cookie: cookieG })
+  const sumG1 = crG1.data.logs.items.reduce((a, l) => a + l.delta, 0)
+  check(
+    '作者积分流水：+4 资源被下载，余额 21 且流水一致',
+    crG1.data.credits === 21 && crG1.data.logs.total === 5 && crG1.data.logs.items[0].delta === 4 && crG1.data.logs.items[0].reason === '资源被下载：冒烟积分兑换资源' && sumG1 === 21,
+    JSON.stringify({ c: crG1.data.credits, t: crG1.data.logs.total, top: crG1.data.logs.items[0] })
+  )
+  const boughtDetail = await req(`/api/threads/${tid3}`, { cookie: cookieH })
+  check('兑换后详情解锁并标记 purchased（仍不返回地址）', boughtDetail.data.thread.resource.unlocked === true && boughtDetail.data.thread.resource.purchased === true && boughtDetail.data.thread.resource.lock_reason === null && boughtDetail.data.thread.resource.url === undefined)
+
+  const again = await req(`/api/resources/${r3id}/download`, { method: 'POST', cookie: cookieH })
+  const crH2 = await req('/api/me/credits', { cookie: cookieH })
+  check('重复下载已兑换资源不再扣分、不新增流水', again.status === 200 && again.data.charged === 0 && again.data.credits === 4 && again.data.downloads === 2 && crH2.data.logs.total === 4 && crH2.data.credits === 4)
+
+  const ownerFree = await req(`/api/resources/${r3id}/download`, { method: 'POST', cookie: cookieG })
+  const ownerReply = await req(`/api/resources/${r2id}/download`, { method: 'POST', cookie: cookieG })
+  const crG2 = await req('/api/me/credits', { cookie: cookieG })
+  check(
+    '作者下载自己的资源始终免费（积分 / 回复模式均不扣分不记流水）',
+    ownerFree.status === 200 && ownerFree.data.charged === 0 && ownerFree.data.credits === 21 && ownerFree.data.downloads === 3 && ownerReply.status === 200 && ownerReply.data.charged === 0 && ownerReply.data.downloads === 2 && crG2.data.logs.total === 5,
+    JSON.stringify({ f: ownerFree.data, r: ownerReply.data })
+  )
+  const adminReplyDetail = await req(`/api/threads/${tid2}`, { cookie: adminCookie })
+  check('管理员未回复也能解锁回复下载资源', adminReplyDetail.data.thread.resource.unlocked === true && adminReplyDetail.data.thread.resource.owner === false)
+
+  // 删除回复后回复下载重新锁定
+  const delRep = await req(`/api/replies/${rep2.data.reply.id}`, { method: 'DELETE', cookie: cookieH })
+  const relocked = await req(`/api/threads/${tid2}`, { cookie: cookieH })
+  const afterDelRep = await req(`/api/resources/${r2id}/download`, { method: 'POST', cookie: cookieH })
+  check('删除回复后回复下载重新锁定 403', delRep.status === 200 && relocked.data.thread.resource.unlocked === false && relocked.data.thread.resource.lock_reason === 'reply' && afterDelRep.status === 403)
+
+  // 级联清理：批量删主题 / 作者删主题 / 删除用户
+  const batchDel = await req('/api/admin/threads/batch', { method: 'POST', cookie: adminCookie, body: { ids: [tid1, tid2], action: 'delete' } })
+  const d1Gone = await req(`/api/resources/${r1.id}/download`, { method: 'POST' })
+  const d2Gone = await req(`/api/resources/${r2id}/download`, { method: 'POST', cookie: cookieH })
+  check('后台批量删除主题后资源接口 404', batchDel.status === 200 && batchDel.data.affected === 2 && d1Gone.status === 404 && d2Gone.status === 404)
+  const delT3 = await req(`/api/threads/${tid3}`, { method: 'DELETE', cookie: cookieG })
+  const d3Gone = await req(`/api/resources/${r3id}/download`, { method: 'POST', cookie: cookieH })
+  check('作者删除主题后其资源 404（已兑换记录随之清理）', delT3.status === 200 && d3Gone.status === 404)
+  const delG = await req(`/api/admin/users/${idG}`, { method: 'DELETE', cookie: adminCookie })
+  const delH = await req(`/api/admin/users/${idH}`, { method: 'DELETE', cookie: adminCookie })
+  const metaEnd = await req('/api/meta')
+  const tHDetail = await req(`/api/threads/${tH.data.id}`)
+  check(
+    '删除资源测试用户及其主题后恢复 31 篇主题 / 100 条回复',
+    delG.status === 200 && delH.status === 200 && tHDetail.status === 404 && metaEnd.data.stats.threads === 31 && metaEnd.data.stats.replies === 100,
+    JSON.stringify(metaEnd.data.stats)
+  )
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`)

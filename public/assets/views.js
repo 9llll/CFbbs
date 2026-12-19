@@ -64,6 +64,20 @@ function coverHtml(t) {
   </div>`
 }
 
+/* 资源下载：三种方式的展示文案与配色（direct 直接下载 / credits 积分下载 / reply 回复下载） */
+const RESOURCE_MODE_META = {
+  direct: { label: '直接下载', icon: 'download', tone: 'direct' },
+  credits: { label: '积分下载', icon: 'coins', tone: 'credits' },
+  reply: { label: '回复下载', icon: 'message-circle', tone: 'reply' },
+}
+
+function resourceFlagHtml(res) {
+  if (!res) return ''
+  const meta = RESOURCE_MODE_META[res.mode] || RESOURCE_MODE_META.direct
+  const text = res.mode === 'credits' ? `资源 · ${res.cost} 积分` : `资源 · ${meta.label}`
+  return `<span class="t-flag t-flag-resource res-${meta.tone}" title="包含资源：${meta.label}">${icon('download', 11)}${text}</span>`
+}
+
 export function threadCard(t) {
   return `<a class="t-card" href="/t/${t.id}" data-link>
     ${coverHtml(t)}
@@ -77,6 +91,7 @@ export function threadCard(t) {
       <div class="t-foot">
         <span class="chip" style="--chip:${escapeHtml(t.board.color)}">${escapeHtml(t.board.name)}</span>
         ${t.has_poll ? `<span class="t-flag t-flag-poll" title="包含投票">${icon('bar-chart', 11)}投票</span>` : ''}
+        ${resourceFlagHtml(t.resource)}
         <span class="t-date">${fmtDate(t.created_at)}</span>
       </div>
     </div>
@@ -98,6 +113,7 @@ export function threadRow(t) {
         </span>
         <span class="chip" style="--chip:${escapeHtml(t.board.color)}">${escapeHtml(t.board.name)}</span>
         ${t.has_poll ? `<span class="t-flag t-flag-poll" title="包含投票">${icon('bar-chart', 11)}投票</span>` : ''}
+        ${resourceFlagHtml(t.resource)}
         <span class="t-date">${fmtDate(t.created_at)}</span>
         <span class="t-row-stats">
           <span title="回复数">${icon('message-circle', 13)}${compactNumber(t.replies_count)}</span>
@@ -452,6 +468,64 @@ function pollHtml(t) {
   </div>`
 }
 
+/* 资源下载卡片：直接下载 / 积分下载 / 回复下载三种解锁方式 */
+function resourceCardHtml(t) {
+  const r = t.resource
+  if (!r) return ''
+  const meta = RESOURCE_MODE_META[r.mode] || RESOURCE_MODE_META.direct
+  const me = state.user
+  const next = encodeURIComponent(`/t/${t.id}`)
+  let action = ''
+  let status = ''
+
+  if (r.unlocked) {
+    const label = r.mode === 'credits' && r.purchased ? '已兑换 · 立即下载' : '立即下载'
+    action = `<button class="btn btn-primary resource-btn" type="button" data-action="download-resource" data-id="${r.id}">${icon('download', 15)}<span>${label}</span></button>`
+    if (r.owner) status = `<span class="resource-state ok">${icon('circle-check', 13)}我发布的资源，可随时下载</span>`
+    else if (r.mode === 'credits' && r.purchased) status = `<span class="resource-state ok">${icon('circle-check', 13)}已支付 ${r.cost} 积分兑换，永久有效可重复下载</span>`
+    else if (r.mode === 'credits') status = `<span class="resource-state ok">${icon('circle-check', 13)}管理员可免费下载</span>`
+    else if (r.mode === 'reply') status = `<span class="resource-state ok">${icon('circle-check', 13)}你已回复本帖，下载链接已解锁</span>`
+    else status = `<span class="resource-state ok">${icon('circle-check', 13)}免费资源，点击即可下载</span>`
+  } else if (r.lock_reason === 'reply') {
+    status = `<span class="resource-state">${icon('lock', 13)}回复本帖后即可解锁下载链接</span>`
+    action = me
+      ? `<button class="btn btn-primary resource-btn" type="button" data-action="focus-reply">${icon('message-circle', 15)}<span>回复后下载</span></button>`
+      : `<a class="btn btn-primary resource-btn" href="/login?next=${next}" data-link>${icon('download', 15)}<span>登录后回复下载</span></a>`
+  } else if (r.lock_reason === 'credits') {
+    const balance = me ? me.credits || 0 : 0
+    if (!me) {
+      status = `<span class="resource-state">${icon('coins', 13)}需要 ${r.cost} 积分兑换，登录后即可用积分下载</span>`
+      action = `<a class="btn btn-primary resource-btn" href="/login?next=${next}" data-link>${icon('coins', 15)}<span>登录后 ${r.cost} 积分下载</span></a>`
+    } else if (balance < r.cost) {
+      status = `<span class="resource-state warn">${icon('coins', 13)}需要 ${r.cost} 积分，当前 ${balance}，还差 ${r.cost - balance}</span>`
+      action = `<a class="btn btn-soft resource-btn" href="/credits" data-link>${icon('coins', 15)}<span>去签到赚积分</span></a>`
+    } else {
+      status = `<span class="resource-state">${icon('coins', 13)}支付后永久解锁，当前 ${balance} 积分，兑换后剩余 ${balance - r.cost}</span>`
+      action = `<button class="btn btn-primary resource-btn" type="button" data-action="download-resource" data-id="${r.id}">${icon('coins', 15)}<span>支付 ${r.cost} 积分下载</span></button>`
+    }
+  } else {
+    // 兜底：任何未识别的锁定状态都提示登录
+    action = `<a class="btn btn-primary resource-btn" href="/login?next=${next}" data-link>${icon('download', 15)}<span>登录后下载</span></a>`
+  }
+
+  return `<div class="resource-card res-${meta.tone}" id="resource-card">
+    <div class="resource-head">
+      <span class="resource-title">${icon('package', 16)}资源下载</span>
+      <span class="resource-mode res-${meta.tone}">${icon(meta.icon, 12)}${meta.label}${r.mode === 'credits' ? ` · ${r.cost} 积分` : ''}</span>
+      <span class="resource-downloads" title="累计下载次数">${icon('download', 12)}${compactNumber(r.downloads)} 次下载</span>
+    </div>
+    <div class="resource-body">
+      <div class="resource-icon res-${meta.tone}">${icon('package', 22)}</div>
+      <div class="resource-info">
+        <div class="resource-name">${escapeHtml(r.name)}</div>
+        ${r.note ? `<p class="resource-note">${escapeHtml(r.note)}</p>` : ''}
+        <div class="resource-meta">${status}</div>
+      </div>
+      <div class="resource-action">${action}</div>
+    </div>
+  </div>`
+}
+
 function replyItem(r, me) {
   const canDelete = me && (me.username === r.author.username || me.role === 'admin')
   const u = `/u/${encodeURIComponent(r.author.username)}`
@@ -507,6 +581,7 @@ function replyEditor(t, me) {
     </div>
     <div class="editor-identity">${avatarHtml(me, 26)}<span>以 <b>${escapeHtml(me.username)}</b> 的身份回复</span></div>
     ${t.has_hidden && t.hidden_locked ? `<div class="editor-unlock-tip">${icon('lock', 13)}<span>本帖包含回复可见内容，发表回复后即可解锁查看。</span></div>` : ''}
+    ${t.resource && t.resource.lock_reason === 'reply' ? `<div class="editor-unlock-tip">${icon('download', 13)}<span>本帖包含「回复下载」资源，发表回复后即可解锁下载。</span></div>` : ''}
     <textarea name="content" id="reply-content" rows="4" maxlength="10000" placeholder="写下你的回复… 支持 Markdown、@提及 与表情" required></textarea>
     <div class="emoji-panel" id="emoji-panel" hidden aria-label="选择表情">${emojiHtml}</div>
     <div class="editor-foot">
@@ -564,6 +639,8 @@ export async function renderThread({ id }) {
     ${t.cover ? `<div class="article-cover"><img class="js-cover-img" src="${escapeHtml(t.cover)}" alt="" referrerpolicy="no-referrer"></div>` : ''}
 
     <div class="md-body article-body">${renderMarkdown(t.content)}</div>
+
+    ${resourceCardHtml(t)}
 
     ${pollHtml(t)}
 
@@ -688,6 +765,48 @@ export function renderCompose({ query }) {
               <button type="button" class="btn btn-soft btn-sm" data-action="poll-add-option">${icon('plus', 13)}添加选项</button>
               <span class="poll-builder-hint">2–8 个选项，每个最多 40 字，发布后不可修改</span>
             </div>
+          </div>
+        </div>
+      </details>
+      <details class="advanced" id="resource-builder">
+        <summary>${icon('package', 14)}高级选项：附加资源下载（直接 / 积分 / 回复下载）</summary>
+        <div class="resource-builder">
+          <label class="poll-switch"><input type="checkbox" id="resource-enable"><span class="poll-switch-ui"></span><span>为这篇主题附加一个可下载资源</span></label>
+          <div class="resource-builder-fields" id="resource-fields" hidden>
+            <label class="field">
+              <span class="field-label">资源名称 <em>最多 60 字</em></span>
+              <input class="text-input" name="resource_name" type="text" maxlength="60" placeholder="例如：主题源码包 v1.2（含示例配置）" autocomplete="off">
+            </label>
+            <label class="field">
+              <span class="field-label">下载地址 <em>需以 http:// 或 https:// 开头</em></span>
+              <input class="text-input" name="resource_url" type="url" maxlength="500" placeholder="https://pan.example.com/file/xxx 或文件直链" autocomplete="off" spellcheck="false">
+            </label>
+            <div class="field">
+              <span class="field-label">下载方式</span>
+              <div class="res-mode-pick" role="radiogroup" aria-label="下载方式">
+                <label class="res-mode-opt">
+                  <input type="radio" name="resource_mode" value="direct" checked>
+                  <span class="res-mode-card"><b>${icon('download', 14)}直接下载</b><em>所有人（含游客）点击即可下载，无需登录或积分</em></span>
+                </label>
+                <label class="res-mode-opt">
+                  <input type="radio" name="resource_mode" value="credits">
+                  <span class="res-mode-card"><b>${icon('coins', 14)}积分下载</b><em>访客支付积分兑换，兑换后永久可下载，积分全部归作者</em></span>
+                </label>
+                <label class="res-mode-opt">
+                  <input type="radio" name="resource_mode" value="reply">
+                  <span class="res-mode-card"><b>${icon('message-circle', 14)}回复下载</b><em>访客回复本帖后即可获取下载链接</em></span>
+                </label>
+              </div>
+            </div>
+            <label class="field" id="resource-cost-field" hidden>
+              <span class="field-label">所需积分 <em>1–999 的整数，访客下载时支付给作者</em></span>
+              <input class="text-input" name="resource_cost" type="number" min="1" max="999" step="1" value="5" placeholder="例如：5">
+            </label>
+            <label class="field">
+              <span class="field-label">资源说明 <em>选填，最多 100 字</em></span>
+              <input class="text-input" name="resource_note" type="text" maxlength="100" placeholder="例如：解压密码 xianyu，内含源码与部署笔记" autocomplete="off">
+            </label>
+            <p class="resource-builder-hint">${icon('info', 12)}<span>每篇主题最多附加 1 个资源，发布后暂不支持修改；作者本人与管理员始终可以免费下载。</span></p>
           </div>
         </div>
       </details>

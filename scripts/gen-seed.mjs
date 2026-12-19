@@ -255,6 +255,13 @@ const threads = [
     board: 'frontend', author: '林深', daysAgo: 4, views: 1280, essence: true, likesBy: ['晚风', '阿澈', '木子', '云帆', '小鹿'],
     title: 'Astro 5 + Fuwari 主题二次开发踩坑记录',
     tags: ['Astro', 'Fuwari', '主题'],
+    resource: {
+      name: 'Fuwari 二次开发补丁包（含示例配置）',
+      url: 'https://github.com/9llll/Xy-blog/releases/latest',
+      mode: 'credits', cost: 5, downloads: 31,
+      note: '包含文中提到的全部配置片段与样式补丁，适配 Astro 5 + Fuwari，兑换后可反复下载。',
+      buyers: ['橘子汽水', '半夏', '小鹿'],
+    },
     content: `给自己的资源站做了套新皮，基于 Astro 5 和 Fuwari 主题改的，记录几个踩过的坑，给后来人省点时间。
 
 ## 1. 三栏布局的写法
@@ -338,6 +345,12 @@ document.addEventListener('click', (e) => {
     board: 'backend', author: '云帆', daysAgo: 5, views: 1150, essence: true, likesBy: ['林深', '阿澈', 'Kevin', '晚风', '半夏'],
     title: 'D1 数据库本地开发和线上迁移的完整流程',
     tags: ['D1', 'SQLite', '开发'],
+    resource: {
+      name: 'D1 迁移命令速查表（Markdown）',
+      url: 'https://github.com/9llll/CFbbs/blob/main/db/migrate-v1.5.sql',
+      mode: 'direct', downloads: 46,
+      note: '把文中用到的 wrangler 命令整理成一页速查表，无需登录、无需积分，点击即可下载。',
+    },
     content: `最近几个小项目都用 D1，把本地开发和线上同步的流程整理了一下，照着做基本不会出错。
 
 ## 初始化
@@ -376,6 +389,12 @@ wrangler d1 execute my-db --remote --file=schema.sql
     board: 'backend', author: '晚风', daysAgo: 10, views: 1420, likesBy: ['云帆', '阿澈', '木子', '橘子汽水'],
     title: '自建服务器迁移到 Serverless：成本从 60/月 降到 0',
     tags: ['服务器', '成本', '迁移'],
+    resource: {
+      name: 'Serverless 迁移检查清单（PDF）',
+      url: 'https://github.com/9llll/CFbbs/releases/latest',
+      mode: 'reply', downloads: 52,
+      note: '从域名解析、环境变量到回滚预案共 18 项，回复本帖后即可获取下载链接。',
+    },
     content: `之前博客和一个下载站放在一台 2C2G 的 VPS 上，每月 60 块，还要操心续费和备份。上个月索性全迁到了 Cloudflare 的免费套餐。
 
 ## 迁了什么
@@ -549,6 +568,12 @@ add_filter('the_content', 'your_paywall_filter', 12)
     board: 'typecho', author: '木子', daysAgo: 11, views: 1120, likesBy: ['林深', '橘子汽水', '云帆'],
     title: '分享一套自用的 Typecho 插件清单（持续更新）',
     tags: ['插件', '清单'],
+    resource: {
+      name: '自用 Typecho 插件合集（打包）',
+      url: 'https://github.com/9llll/CFbbs/releases/latest',
+      mode: 'reply', downloads: 38,
+      note: '清单里全部插件的最新版压缩包，回复本帖后即可下载，解压密码见正文末尾。',
+    },
     content: `玩 Typecho 这么多年，插件装装卸卸，最后留下来一直在用的其实就这几个，分享给有需要的人：
 
 ## 内容增强
@@ -595,6 +620,12 @@ add_filter('the_content', 'your_paywall_filter', 12)
     board: 'tools', author: '橘子汽水', daysAgo: 2, views: 880, likesBy: ['林深', '晚风', '小鹿', '半夏'],
     title: '推荐几个这两年一直在用的效率小工具',
     tags: ['效率', '软件'],
+    resource: {
+      name: '效率工具清单与配置备份',
+      url: 'https://github.com/9llll/CFbbs/releases/latest',
+      mode: 'direct', downloads: 64,
+      note: '包含文中所有工具的官网地址、便携版说明与我的配置文件，所有人可直接下载。',
+    },
     content: `不是广告，纯粹是用了两年以上、到现在还在每天打开的软件，按用途分类：
 
 ## 截图与贴图
@@ -633,6 +664,13 @@ add_filter('the_content', 'your_paywall_filter', 12)
     board: 'source', author: '羡鱼', daysAgo: 16, views: 1560, likesBy: ['林深', '晚风', '阿澈', '木子', 'Kevin', '橘子汽水', '云帆'],
     title: '整理了一份资源下载主题合集，持续更新（附选型建议）',
     tags: ['开源', '主题', '下载'],
+    resource: {
+      name: '资源下载主题合集（源码 + 选型对比表）',
+      url: 'https://github.com/9llll/Xy-blog/releases/latest',
+      mode: 'credits', cost: 10, downloads: 57,
+      note: '含主题压缩包、三维度选型对比表与本地部署笔记，解压密码 xianyu，兑换一次永久可下载。',
+      buyers: ['林深', '晚风', '阿澈', '木子', 'Kevin', '橘子汽水'],
+    },
     content: `经常有朋友问资源站用什么主题好，干脆开个帖长期整理。先说我自己的选型原则：
 
 1. **看维护频率**：作者还在更新的优先，不然升级 PHP 就是噩梦
@@ -682,6 +720,12 @@ add_filter('the_content', 'your_paywall_filter', 12)
     board: 'docs', author: '林深', daysAgo: 6, views: 1450, essence: true, likesBy: ['晚风', '阿澈', '云帆', '木子'],
     title: '手把手：用 GitHub Actions 自动部署到 Cloudflare Pages',
     tags: ['GitHub Actions', 'Pages', '部署'],
+    resource: {
+      name: 'GitHub Actions 部署 workflow 模板',
+      url: 'https://github.com/9llll/CFbbs/blob/main/.github/workflows/deploy.yml',
+      mode: 'direct', downloads: 73,
+      note: '复制即可用的最小 workflow，替换项目名与分支就能跑，直接下载。',
+    },
     content: `代码托管在 GitHub，又想让每次推送自动上线，有两条路：Cloudflare 控制台直接连仓库，或者自己写 GitHub Actions。前者省事，后者灵活，这篇讲后者的最小配置。
 
 ## 第一步：准备两个密钥
@@ -904,6 +948,22 @@ users.forEach((u) => {
   if (st.replies) creditLogRows.push({ username: u.username, delta: st.replies, reason: `发表回复 ×${st.replies}`, ts: NOW - DAY })
   if (st.likes) creditLogRows.push({ username: u.username, delta: st.likes, reason: `内容获赞 ×${st.likes}`, ts: NOW - 43200 })
 })
+
+// 积分下载的兑换记录：买家扣分、作者得分（与 /resources/:id/download 接口的结算规则一致）
+const resourceUnlockRows = []
+threads.forEach((t, ti) => {
+  const r = t.resource
+  if (!r || r.mode !== 'credits') return
+  const id = ti + 1
+  const created = NOW - Math.round((t.daysAgo || 1) * 86400)
+  ;(r.buyers || []).forEach((buyer, bi) => {
+    if (!users.some((u) => u.username === buyer)) throw new Error('未知资源购买用户: ' + buyer)
+    const ts = Math.min(NOW - 3600, created + (bi + 1) * 7200)
+    resourceUnlockRows.push({ username: buyer, resourceId: id, credits: r.cost, ts })
+    creditLogRows.push({ username: buyer, delta: -r.cost, reason: `下载资源：${r.name}`, ts })
+    creditLogRows.push({ username: t.author, delta: r.cost, reason: `资源被下载：${r.name}`, ts })
+  })
+})
 creditLogRows.forEach((l) => creditMap.set(l.username, creditMap.get(l.username) + l.delta))
 
 /* ------------------------------------------------------------------ */
@@ -920,6 +980,9 @@ out.push('DELETE FROM credit_logs;')
 out.push('DELETE FROM checkins;')
 out.push('DELETE FROM friend_links;')
 out.push('DELETE FROM settings;')
+out.push('DELETE FROM resource_unlocks;')
+out.push('DELETE FROM resource_downloads;')
+out.push('DELETE FROM thread_resources;')
 out.push('DELETE FROM poll_votes;')
 out.push('DELETE FROM poll_options;')
 out.push('DELETE FROM polls;')
@@ -933,7 +996,7 @@ out.push('DELETE FROM boards;')
 out.push('DELETE FROM sections;')
 out.push('DELETE FROM sessions;')
 out.push('DELETE FROM users;')
-out.push("DELETE FROM sqlite_sequence WHERE name IN ('users','sections','boards','threads','replies','poll_options','poll_votes','notifications','credit_logs','friend_links');")
+out.push("DELETE FROM sqlite_sequence WHERE name IN ('users','sections','boards','threads','replies','poll_options','poll_votes','notifications','credit_logs','friend_links','thread_resources','resource_downloads');")
 out.push('')
 
 const userId = new Map()
@@ -985,7 +1048,7 @@ let pollVoteSeq = 0
 const likeRows = []
 const replyLikeRows = []
 const notifRows = []
-const stats = { threads: 0, replies: 0, likes: 0, polls: 0, pollVotes: 0 }
+const stats = { threads: 0, replies: 0, likes: 0, polls: 0, pollVotes: 0, resources: 0 }
 
 threads.forEach((t, ti) => {
   const id = ti + 1
@@ -1006,6 +1069,17 @@ threads.forEach((t, ti) => {
     `INSERT INTO threads (id, board_id, user_id, title, content, cover, tags, is_pinned, is_essence, is_locked, views, likes, replies_count, created_at, last_reply_at) VALUES (${id}, ${bid}, ${uid}, ${q(t.title)}, ${q(t.content)}, NULL, ${q(JSON.stringify(tags))}, ${t.pinned ? 1 : 0}, ${t.essence ? 1 : 0}, ${t.locked ? 1 : 0}, ${int(t.views || 0)}, ${int(threadLikes.length)}, ${int(n)}, ${int(created)}, ${int(lastReply)});`
   )
   tags.forEach((tag) => out.push(`INSERT INTO thread_tags (thread_id, tag) VALUES (${id}, ${q(tag)});`))
+
+  // 资源下载（可选）
+  if (t.resource) {
+    const r = t.resource
+    if (!['direct', 'reply', 'credits'].includes(r.mode)) throw new Error('未知资源模式: ' + r.mode)
+    if (r.mode === 'credits' && !(r.cost >= 1)) throw new Error('积分下载必须设置价格: ' + r.name)
+    out.push(
+      `INSERT INTO thread_resources (id, thread_id, user_id, name, url, mode, cost, note, downloads, created_at) VALUES (${id}, ${id}, ${uid}, ${q(r.name)}, ${q(r.url)}, ${q(r.mode)}, ${int(r.mode === 'credits' ? r.cost : 0)}, ${q(r.note || '')}, ${int(r.downloads || 0)}, ${int(created + 300)});`
+    )
+    stats.resources += 1
+  }
 
   // 投票（可选）
   if (t.poll) {
@@ -1074,6 +1148,11 @@ for (let i = 0; i < allLikes.length; i += 40) {
 }
 out.push('')
 
+out.push('-- 积分下载解锁记录')
+resourceUnlockRows.forEach((u) => {
+  out.push(`INSERT INTO resource_unlocks (resource_id, user_id, credits, created_at) VALUES (${u.resourceId}, ${userId.get(u.username)}, ${u.credits}, ${int(u.ts)});`)
+})
+
 out.push('-- 关注与收藏')
 follows.forEach(([a, b], i) => {
   const fa = userId.get(a)
@@ -1113,6 +1192,6 @@ out.push('')
 writeFileSync(join(ROOT, 'db', 'seed.sql'), out.join('\n') + '\n', 'utf8')
 
 const kb = (Buffer.byteLength(out.join('\n')) / 1024).toFixed(1)
-console.log(`seed.sql 已生成：${stats.threads} 主题 / ${stats.replies} 回复 / ${allLikes.length} 点赞 / ${stats.polls} 投票（${stats.pollVotes} 票） / ${follows.length} 关注 / ${favorites.length} 收藏 / ${checkinRows.length} 签到 / ${creditLogRows.length} 积分流水 / ${notifRows.length} 通知 / ${friendLinks.length} 友链 / ${kb} KB`)
+console.log(`seed.sql 已生成：${stats.threads} 主题 / ${stats.replies} 回复 / ${allLikes.length} 点赞 / ${stats.polls} 投票（${stats.pollVotes} 票） / ${follows.length} 关注 / ${favorites.length} 收藏 / ${checkinRows.length} 签到 / ${creditLogRows.length} 积分流水 / ${notifRows.length} 通知 / ${friendLinks.length} 友链 / ${stats.resources} 资源（${resourceUnlockRows.length} 次积分兑换） / ${kb} KB`)
 console.log(`管理员账号：羡鱼 / ${ADMIN_PASSWORD}`)
 console.log(`演示用户密码：${DEMO_PASSWORD}（${users.filter((u) => u.role !== 'admin').map((u) => u.username).join('、')}）`)

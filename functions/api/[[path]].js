@@ -87,6 +87,99 @@ async function getPoll(env, threadId, viewerId) {
   return buildPoll(pollRow.is_multi, optRes.results || [], (myRes.results || []).map((r) => r.option_id), votersRow?.c ?? 0)
 }
 
+/* ------------------------------- 资源下载辅助 ------------------------------- */
+
+const RESOURCE_MODES = ['direct', 'credits', 'reply']
+const RESOURCE_COST_MAX = 999
+
+// 发帖时附带的资源信息：{ name, url, mode: direct|credits|reply, cost, note }
+function parseResourceBody(input) {
+  if (!input || typeof input !== 'object') return { error: '资源参数不正确' }
+  const name = cleanLine(input.name || '', 60)
+  if (!name) return { error: '请填写资源名称' }
+  const url = cleanLine(input.url || '', 500)
+  if (!isValidHttpUrl(url)) return { error: '下载地址需要以 http:// 或 https:// 开头' }
+  const mode = RESOURCE_MODES.includes(input.mode) ? input.mode : ''
+  if (!mode) return { error: '请选择下载方式（直接下载 / 积分下载 / 回复下载）' }
+  let cost = 0
+  if (mode === 'credits') {
+    cost = Number(input.cost)
+    if (!Number.isInteger(cost) || cost < 1 || cost > RESOURCE_COST_MAX) {
+      return { error: `积分下载需要设置 1-${RESOURCE_COST_MAX} 的整数积分` }
+    }
+  }
+  const note = cleanLine(input.note || '', 100)
+  return { value: { name, url, mode, cost, note } }
+}
+
+// 下载资源：direct 游客可下；reply 需回复过主题；credits 首次下载扣买家积分并转给作者（作者 / 管理员免费）
+async function handleDownloadResource(env, id, user) {
+  const res = await env.DB.prepare(
+    `SELECT r.id, r.thread_id, r.user_id, r.name, r.url, r.mode, r.cost, r.downloads
+     FROM thread_resources r WHERE r.id = ?`
+  )
+    .bind(id)
+    .first()
+  if (!res) return fail('资源不存在或已被删除', 404)
+
+  const now = Math.floor(Date.now() / 1000)
+  const isFree = !!user && (user.id === res.user_id || user.role === 'admin')
+  let charged = 0
+
+  if (res.mode === 'reply' && !isFree) {
+    if (!user) return fail('请先登录并回复本帖，即可下载该资源', 401, { reason: 'login' })
+    const replied = await env.DB.prepare('SELECT 1 AS x FROM replies WHERE thread_id = ? AND user_id = ? LIMIT 1').bind(res.thread_id, user.id).first()
+    if (!replied) return fail('回复本帖后即可下载该资源', 403, { reason: 'reply' })
+  } else if (res.mode === 'credits' && !isFree) {
+    if (!user) return fail('请先登录后兑换该资源', 401, { reason: 'login' })
+    const unlock = await env.DB.prepare('SELECT credits FROM resource_unlocks WHERE resource_id = ? AND user_id = ?').bind(res.id, user.id).first()
+    if (!unlock) {
+      const cost = Math.max(1, res.cost)
+      const buyer = await env.DB.prepare('SELECT credits FROM users WHERE id = ?').bind(user.id).first()
+      const balance = buyer?.credits ?? 0
+      if (balance < cost) {
+        return fail(`积分不足，还差 ${cost - balance} 积分（当前 ${balance}，需要 ${cost}）`, 400, { reason: 'credits', credits: balance, cost })
+      }
+      const reasonBuy = `下载资源：${res.name}`
+      const reasonSell = `资源被下载：${res.name}`
+      try {
+        await env.DB.batch([
+          env.DB.prepare('INSERT INTO resource_unlocks (resource_id, user_id, credits, created_at) VALUES (?, ?, ?, ?)').bind(res.id, user.id, cost, now),
+          env.DB.prepare('UPDATE users SET credits = credits - ? WHERE id = ?').bind(cost, user.id),
+          env.DB.prepare('INSERT INTO credit_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').bind(user.id, -cost, reasonBuy, now),
+          env.DB.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').bind(cost, res.user_id),
+          env.DB.prepare('INSERT INTO credit_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').bind(res.user_id, cost, reasonSell, now),
+        ])
+        charged = cost
+      } catch (err) {
+        // 并发请求已抢先解锁：视为已购买，不再重复扣分
+        const msg = String(err && err.message)
+        if (!msg.includes('UNIQUE') && !msg.includes('PRIMARY')) throw err
+      }
+    }
+  }
+
+  await env.DB.batch([
+    env.DB.prepare('UPDATE thread_resources SET downloads = downloads + 1 WHERE id = ?').bind(res.id),
+    env.DB.prepare('INSERT INTO resource_downloads (resource_id, user_id, created_at) VALUES (?, ?, ?)').bind(res.id, user ? user.id : 0, now),
+  ])
+  const freshRes = await env.DB.prepare('SELECT downloads FROM thread_resources WHERE id = ?').bind(res.id).first()
+  let credits
+  if (user) {
+    const freshUser = await env.DB.prepare('SELECT credits FROM users WHERE id = ?').bind(user.id).first()
+    credits = freshUser?.credits ?? 0
+  }
+  return json({
+    ok: true,
+    url: res.url,
+    name: res.name,
+    mode: res.mode,
+    charged,
+    downloads: freshRes?.downloads ?? res.downloads + 1,
+    ...(user ? { credits } : {}),
+  })
+}
+
 /* ------------------------------- 积分 / 签到 / 通知辅助 ------------------------------- */
 
 const MENTION_RE = /@([\u4e00-\u9fa5A-Za-z0-9_]{2,16})/g
@@ -503,7 +596,7 @@ async function handleGetThread(env, request, id) {
   const viewerId = user ? user.id : 0
   const isAdmin = !!user && user.role === 'admin'
   const isAuthor = !!user && user.id === row.user_id
-  const [liked, authorStatsRow, repliedRow, favRow, favCountRow, poll] = await Promise.all([
+  const [liked, authorStatsRow, repliedRow, favRow, favCountRow, poll, resourceRow] = await Promise.all([
     user
       ? env.DB.prepare("SELECT 1 AS x FROM likes WHERE user_id = ? AND target_type = 'thread' AND target_id = ?").bind(user.id, id).first()
       : Promise.resolve(null),
@@ -523,6 +616,7 @@ async function handleGetThread(env, request, id) {
       : Promise.resolve(null),
     env.DB.prepare('SELECT COUNT(*) AS c FROM favorites WHERE thread_id = ?').bind(id).first(),
     getPoll(env, id, viewerId),
+    env.DB.prepare('SELECT id, user_id, name, url, mode, cost, note, downloads FROM thread_resources WHERE thread_id = ?').bind(id).first(),
   ])
   // 管理员不回复也应能看到隐藏内容
   const unlocked = isAuthor || isAdmin || !!repliedRow
@@ -531,6 +625,30 @@ async function handleGetThread(env, request, id) {
     threads: authorStatsRow?.threads ?? 0,
     replies: authorStatsRow?.replies ?? 0,
     likes: authorStatsRow?.likes ?? 0,
+  }
+
+  // 资源下载状态：未解锁时不返回下载地址，由 POST /resources/:id/download 校验后下发
+  let resource = null
+  if (resourceRow) {
+    const resourceOwner = !!user && user.id === resourceRow.user_id
+    const resourceFree = !!user && (resourceOwner || isAdmin)
+    let purchased = false
+    if (resourceRow.mode === 'credits' && user) {
+      purchased = !!(await env.DB.prepare('SELECT 1 AS x FROM resource_unlocks WHERE resource_id = ? AND user_id = ?').bind(resourceRow.id, user.id).first())
+    }
+    const resUnlocked = resourceRow.mode === 'direct' || resourceFree || (resourceRow.mode === 'reply' ? !!repliedRow : purchased)
+    resource = {
+      id: resourceRow.id,
+      name: resourceRow.name,
+      note: resourceRow.note || '',
+      mode: resourceRow.mode,
+      cost: resourceRow.mode === 'credits' ? resourceRow.cost : 0,
+      downloads: resourceRow.downloads,
+      unlocked: resUnlocked,
+      lock_reason: resUnlocked ? null : resourceRow.mode,
+      purchased,
+      owner: resourceOwner,
+    }
   }
 
   const repliesRes = await env.DB.prepare(
@@ -568,6 +686,7 @@ async function handleGetThread(env, request, id) {
       favorited: !!favRow,
       favorites_count: favCountRow?.c ?? 0,
       poll,
+      resource,
       board: {
         name: row.board_name, slug: row.board_slug, color: row.board_color, icon: row.board_icon,
         description: row.board_description || '',
@@ -626,6 +745,14 @@ async function handleCreateThread(env, request, user) {
     }
   }
 
+  // 资源下载（可选）：{ name, url, mode: direct | credits | reply, cost, note }
+  let resourceInput = null
+  if (body.resource !== undefined && body.resource !== null) {
+    const parsedRes = parseResourceBody(body.resource)
+    if (parsedRes.error) return fail(parsedRes.error)
+    resourceInput = parsedRes.value
+  }
+
   const board = await env.DB.prepare('SELECT id FROM boards WHERE slug = ?').bind(boardSlug).first()
   if (!board) return fail('所选版块不存在')
 
@@ -646,6 +773,12 @@ async function handleCreateThread(env, request, user) {
   }
   for (const t of tags) {
     followUps.push(env.DB.prepare('INSERT OR IGNORE INTO thread_tags (thread_id, tag) VALUES (?, ?)').bind(id, t))
+  }
+  if (resourceInput) {
+    followUps.push(
+      env.DB.prepare('INSERT INTO thread_resources (thread_id, user_id, name, url, mode, cost, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(id, user.id, resourceInput.name, resourceInput.url, resourceInput.mode, resourceInput.cost, resourceInput.note, now)
+    )
   }
   // 发布主题 +5 积分
   followUps.push(env.DB.prepare('UPDATE users SET credits = credits + 5 WHERE id = ?').bind(user.id))
@@ -693,6 +826,9 @@ async function handleDeleteThread(env, id, user) {
     env.DB.prepare('DELETE FROM poll_options WHERE thread_id = ?').bind(id),
     env.DB.prepare('DELETE FROM polls WHERE thread_id = ?').bind(id),
     env.DB.prepare('DELETE FROM thread_tags WHERE thread_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM resource_unlocks WHERE resource_id IN (SELECT id FROM thread_resources WHERE thread_id = ?)').bind(id),
+    env.DB.prepare('DELETE FROM resource_downloads WHERE resource_id IN (SELECT id FROM thread_resources WHERE thread_id = ?)').bind(id),
+    env.DB.prepare('DELETE FROM thread_resources WHERE thread_id = ?').bind(id),
     env.DB.prepare('DELETE FROM replies WHERE thread_id = ?').bind(id),
     env.DB.prepare('DELETE FROM threads WHERE id = ?').bind(id),
   ])
@@ -915,6 +1051,9 @@ async function handleAdminBatchThreads(env, request) {
       env.DB.prepare(`DELETE FROM poll_options WHERE thread_id IN (${ph})`).bind(...ids),
       env.DB.prepare(`DELETE FROM polls WHERE thread_id IN (${ph})`).bind(...ids),
       env.DB.prepare(`DELETE FROM thread_tags WHERE thread_id IN (${ph})`).bind(...ids),
+      env.DB.prepare(`DELETE FROM resource_unlocks WHERE resource_id IN (SELECT id FROM thread_resources WHERE thread_id IN (${ph}))`).bind(...ids),
+      env.DB.prepare(`DELETE FROM resource_downloads WHERE resource_id IN (SELECT id FROM thread_resources WHERE thread_id IN (${ph}))`).bind(...ids),
+      env.DB.prepare(`DELETE FROM thread_resources WHERE thread_id IN (${ph})`).bind(...ids),
       env.DB.prepare(`DELETE FROM replies WHERE thread_id IN (${ph})`).bind(...ids),
       env.DB.prepare(`DELETE FROM threads WHERE id IN (${ph})`).bind(...ids),
     ])
@@ -1127,6 +1266,8 @@ async function handleAdminDeleteUser(env, id, actor) {
     env.DB.prepare('DELETE FROM checkins WHERE user_id = ?').bind(id),
     env.DB.prepare('DELETE FROM credit_logs WHERE user_id = ?').bind(id),
     env.DB.prepare('DELETE FROM notifications WHERE user_id = ? OR actor_id = ?').bind(id, id),
+    env.DB.prepare('DELETE FROM resource_unlocks WHERE user_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM resource_downloads WHERE user_id = ?').bind(id),
   ]
   if (ownIds.length) {
     stmts.push(env.DB.prepare(`DELETE FROM favorites WHERE thread_id IN (${ownPh})`).bind(...ownIds))
@@ -1134,6 +1275,9 @@ async function handleAdminDeleteUser(env, id, actor) {
     stmts.push(env.DB.prepare(`DELETE FROM poll_options WHERE thread_id IN (${ownPh})`).bind(...ownIds))
     stmts.push(env.DB.prepare(`DELETE FROM polls WHERE thread_id IN (${ownPh})`).bind(...ownIds))
     stmts.push(env.DB.prepare(`DELETE FROM notifications WHERE thread_id IN (${ownPh})`).bind(...ownIds))
+    stmts.push(env.DB.prepare(`DELETE FROM resource_unlocks WHERE resource_id IN (SELECT id FROM thread_resources WHERE thread_id IN (${ownPh}))`).bind(...ownIds))
+    stmts.push(env.DB.prepare(`DELETE FROM resource_downloads WHERE resource_id IN (SELECT id FROM thread_resources WHERE thread_id IN (${ownPh}))`).bind(...ownIds))
+    stmts.push(env.DB.prepare(`DELETE FROM thread_resources WHERE thread_id IN (${ownPh})`).bind(...ownIds))
   }
   stmts.push(
     env.DB.prepare('DELETE FROM likes WHERE user_id = ?').bind(id),
@@ -1649,6 +1793,14 @@ export async function onRequest(context) {
       const user = await getSessionUser(env, request)
       if (!user) return fail('登录后才能回复哦', 401)
       return await handleCreateReply(env, request, parseInt(m[1], 10), user)
+    }
+
+    // 资源下载：登录态可选（直接下载允许游客）
+    m = path.match(/^\/resources\/(\d{1,10})\/download$/)
+    if (m) {
+      if (method !== 'POST') return fail('不支持的请求方法', 405)
+      const user = await getSessionUser(env, request)
+      return await handleDownloadResource(env, parseInt(m[1], 10), user)
     }
 
     m = path.match(/^\/replies\/(\d{1,10})\/like$/)

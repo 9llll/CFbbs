@@ -1298,11 +1298,32 @@ async function submitCompose(form) {
     poll = { multi: !!$('poll-multi')?.checked, options }
   }
 
+  // 可选资源下载：仅在勾选「附加资源」时提交
+  let resourcePayload = null
+  if ($('resource-enable')?.checked) {
+    const rName = (form.elements.namedItem('resource_name')?.value || '').trim()
+    const rUrl = (form.elements.namedItem('resource_url')?.value || '').trim()
+    const modeEl = form.querySelector('input[name="resource_mode"]:checked')
+    const rMode = modeEl ? modeEl.value : ''
+    const rCostRaw = (form.elements.namedItem('resource_cost')?.value || '').trim()
+    const rNote = (form.elements.namedItem('resource_note')?.value || '').trim()
+    if (!rName) return showFormError('compose-error', '请填写资源名称')
+    if (!/^https?:\/\//i.test(rUrl)) return showFormError('compose-error', '资源下载地址需要以 http:// 或 https:// 开头')
+    if (!['direct', 'credits', 'reply'].includes(rMode)) return showFormError('compose-error', '请选择资源下载方式')
+    resourcePayload = { name: rName, url: rUrl, mode: rMode, note: rNote }
+    if (rMode === 'credits') {
+      const cost = Number(rCostRaw)
+      if (!Number.isInteger(cost) || cost < 1 || cost > 999) return showFormError('compose-error', '积分下载需要填写 1–999 的整数积分')
+      resourcePayload.cost = cost
+    }
+  }
+
   btn.disabled = true
   btn.textContent = '发布中…'
   try {
     const payload = { board, title, content, tags, cover }
     if (poll) payload.poll = poll
+    if (resourcePayload) payload.resource = resourcePayload
     const res = await api('/threads', { method: 'POST', body: payload })
     toast('主题发布成功', 'success')
     refreshMeta()
@@ -1339,6 +1360,64 @@ async function submitReply(form) {
     toast(err.message || '回复失败，请稍后再试', 'error')
     btn.disabled = false
     btn.innerHTML = `${icon('message-circle', 14)}发表回复`
+  }
+}
+
+/* ------------------------------ 资源下载 ------------------------------ */
+
+function openExternalUrl(url) {
+  if (!/^https?:\/\//i.test(url || '')) {
+    toast('下载地址无效，请联系作者', 'error')
+    return false
+  }
+  const a = document.createElement('a')
+  a.href = url
+  a.target = '_blank'
+  a.rel = 'noopener noreferrer'
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  return true
+}
+
+async function downloadResource(btn) {
+  if (btn.dataset.busy) return
+  const id = parseInt(btn.dataset.id, 10)
+  if (!Number.isInteger(id) || id <= 0) return
+  btn.dataset.busy = '1'
+  const prevHtml = btn.innerHTML
+  btn.disabled = true
+  if (/支付/.test(btn.textContent || '')) btn.textContent = '兑换中…'
+  try {
+    const res = await api(`/resources/${id}/download`, { method: 'POST', body: {} })
+    if (state.user && typeof res.credits === 'number') {
+      state.user.credits = res.credits
+      renderNavAuth()
+    }
+    openExternalUrl(res.url)
+    toast(res.charged > 0 ? `已支付 ${res.charged} 积分，开始下载` : '已开始下载', 'success')
+    // 重新渲染主题页：更新资源卡片（已兑换 / 下载次数）与右侧栏积分
+    if (parseRoute().name === 'thread') await reloadRoute()
+    else delete btn.dataset.busy
+  } catch (err) {
+    toast(err.message || '下载失败，请稍后再试', 'error')
+    btn.disabled = false
+    btn.innerHTML = prevHtml
+    delete btn.dataset.busy
+    // 登录失效 / 积分或回复状态已变化时同步最新状态
+    if ([400, 401, 403].includes(err.status)) {
+      try {
+        const me = await api('/auth/me')
+        setUser(me.user)
+        renderNavAuth()
+      } catch {}
+      if (err.status === 401) {
+        goLogin()
+        return
+      }
+      if (parseRoute().name === 'thread') await reloadRoute()
+    }
   }
 }
 
@@ -1513,6 +1592,9 @@ function bindEvents() {
       case 'focus-reply':
         focusReply()
         break
+      case 'download-resource':
+        await downloadResource(actionEl)
+        break
       case 'toggle-tags':
         toggleTags(actionEl)
         break
@@ -1591,6 +1673,12 @@ function bindEvents() {
       updateBatchBar()
     } else if (target.id === 'poll-enable') {
       togglePollFields(target)
+    } else if (target.id === 'resource-enable') {
+      const fields = $('resource-fields')
+      if (fields) fields.hidden = !target.checked
+    } else if (target.name === 'resource_mode' && target.type === 'radio') {
+      const costField = $('resource-cost-field')
+      if (costField) costField.hidden = target.value !== 'credits'
     }
   })
 

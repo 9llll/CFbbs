@@ -128,6 +128,7 @@ export function rowToListItem(r) {
     is_essence: !!r.is_essence,
     is_locked: !!r.is_locked,
     has_poll: !!r.has_poll,
+    resource: r.resource_mode ? { mode: r.resource_mode, cost: r.resource_cost || 0 } : null,
     views: r.views,
     likes: r.likes,
     replies_count: r.replies_count,
@@ -147,6 +148,8 @@ export function rowToListItem(r) {
 export const THREAD_LIST_SELECT = `
   SELECT t.id, t.title, t.content, t.cover, t.tags, t.is_pinned, t.is_essence, t.is_locked,
          EXISTS (SELECT 1 FROM polls p WHERE p.thread_id = t.id) AS has_poll,
+         (SELECT tr.mode FROM thread_resources tr WHERE tr.thread_id = t.id) AS resource_mode,
+         (SELECT tr.cost FROM thread_resources tr WHERE tr.thread_id = t.id) AS resource_cost,
          t.views, t.likes, t.replies_count, t.created_at, t.last_reply_at,
          b.name AS board_name, b.slug AS board_slug, b.color AS board_color, b.icon AS board_icon,
          s.name AS section_name, s.slug AS section_slug, s.color AS section_color,

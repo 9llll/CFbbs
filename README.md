@@ -3,7 +3,7 @@
 一个部署在 **Cloudflare Pages + D1** 上的轻量论坛。前端是无构建的纯静态 SPA，后端是 Pages Functions（单一路由），数据存放在 D1（SQLite）。界面布局参考 [www.3x3.top](https://www.3x3.top/) 的 Fuwari 风格：悬浮圆角导航栏、三栏布局（分区导航 / 主题卡片流 / 个人信息栏）、蓝白配色并支持深色模式。
 
 - 线上地址：<https://cfbbs-ada.pages.dev>
-- 当前版本：**v1.4**（每日签到与积分、通知中心、站点设置与友情链接）
+- 当前版本：**v1.5**（资源下载：直接下载 / 积分下载 / 回复下载）
 - 源码仓库：<https://github.com/9llll/CFbbs>
 - Cloudflare Pages 项目：`cfbbs`（生产分支 `main`）
 - D1 数据库：`cfbbs-db`（绑定名 `DB`，区域 APAC）
@@ -34,9 +34,18 @@
 - **通知触发**：回复他人主题 → 通知楼主（`reply`）；回复或发帖正文中 `@用户名` → 通知被提及的用户（`mention`，同一回复中已收到楼主回复通知的人不重复提醒，提及自己不发通知）；关注用户 → 通知被关注者（`follow`）。通知摘要会先将 `[hide]…[/hide]` 区块替换为 `[隐藏内容]`，不会泄露隐藏正文
 - 积分与通知随内容级联清理：删除主题 / 回复时同步删除相关通知；删除用户时清理其积分流水、签到记录与全部相关通知；积分余额与流水在「我的」各处实时同步（`/auth/me`、登录、注册、资料修改均返回 `credits` / `unread` / `checked_in_today` / `checkin_streak`）
 
+**资源下载（v1.5）**
+- 发帖时在「高级选项：附加资源下载」中可为主题附加 1 个资源：资源名称（≤ 60 字）、下载地址（需为 `http(s)://`）、下载方式三选一、资源说明（选填，≤ 100 字）；发布后暂不支持修改
+- **直接下载**：所有访客（含未登录游客）点击即可获取下载地址，不扣积分、无需登录
+- **积分下载**：价格 1–999 积分；买家首次下载时扣除积分并全部转给作者（买家记流水「下载资源：资源名」、作者记流水「资源被下载：资源名」），兑换后永久可重复下载且不再扣分；余额不足时提示还差多少积分并引导去签到赚积分
+- **回复下载**：登录并回复本帖后解锁下载链接；删除回复后重新锁定
+- 作者本人与管理员始终免费下载；主题详情接口在未解锁时**不返回下载地址**，下载地址统一由 `POST /api/resources/:id/download` 校验后下发，并累计下载次数
+- 主题卡片 / 列表视图显示资源标记（`资源 · 直接下载` / `资源 · N 积分` / `资源 · 回复下载`）；主题页展示资源卡片（名称、说明、下载次数、状态说明与操作按钮：立即下载 / 已兑换 · 立即下载 / 支付 N 积分下载 / 回复后下载 / 登录后 xx / 去签到赚积分）；回复下载未解锁时回复编辑器给出提示
+- 级联清理：删除主题（含后台批量删除）或删除用户时同步清理其资源、解锁记录与下载记录；删除资源主题不影响双方已产生的积分流水
+
 **账号与发帖**
 - 注册 / 登录 / 退出，HttpOnly + SameSite=Lax 会话 Cookie（30 天），PBKDF2-SHA256（100000 次迭代）密码哈希
-- 发布主题：选择版块、标题（4–80 字）、正文（Markdown，支持编辑 / 预览切换、插入回复可见区块）、标签（最多 5 个）、可选封面链接、可选投票（单选 / 多选）
+- 发布主题：选择版块、标题（4–80 字）、正文（Markdown，支持编辑 / 预览切换、插入回复可见区块）、标签（最多 5 个）、可选封面链接、可选投票（单选 / 多选）、可选资源下载（直接 / 积分 / 回复下载）
 - 个人设置：修改个人简介与签名档
 - 删除自己的主题 / 回复（管理员可删任意内容）；管理员可置顶、加精、锁定主题
 
@@ -96,10 +105,11 @@ cfbbs/
 │  ├─ schema.sql               # 表结构（幂等，可重复执行）
 │  ├─ migrate-v1.3.sql         # 升级到 v1.3 的增量迁移（投票、回复可见、收藏关注、签名档、封禁）
 │  ├─ migrate-v1.4.sql         # 升级到 v1.4 的增量迁移（积分、签到、通知、站点设置、友情链接）
+│  ├─ migrate-v1.5.sql         # 升级到 v1.5 的增量迁移（资源下载、积分解锁、下载记录）
 │  └─ seed.sql                 # 演示数据（先 DELETE 再 INSERT，可重复执行）
 ├─ scripts/
 │  ├─ gen-seed.mjs             # 生成 db/seed.sql
-│  ├─ smoke-test.mjs           # 接口冒烟测试（271 项）
+│  ├─ smoke-test.mjs           # 接口冒烟测试（312 项）
 │  └─ set-password.mjs         # 重置账号密码
 ├─ wrangler.toml               # Pages 配置 + D1 绑定
 └─ .github/workflows/deploy.yml# 可选：push 即自动部署
@@ -107,7 +117,7 @@ cfbbs/
 
 ## 数据表
 
-`users`（含 `signature`、`banned_until`、`ban_reason`、`credits`）、`sections`、`boards`、`threads`、`thread_tags`、`replies`、`likes`、`sessions`、`favorites`、`follows`、`polls`、`poll_options`、`poll_votes`、`checkins`（每日签到，主键 `(user_id, day)` 保证每天一次）、`credit_logs`（积分流水）、`notifications`（站内通知）、`settings`（站点设置键值对）、`friend_links`（友情链接），索引与约束见 `db/schema.sql`。
+`users`（含 `signature`、`banned_until`、`ban_reason`、`credits`）、`sections`、`boards`、`threads`、`thread_tags`、`replies`、`likes`、`sessions`、`favorites`、`follows`、`polls`、`poll_options`、`poll_votes`、`checkins`（每日签到，主键 `(user_id, day)` 保证每天一次）、`credit_logs`（积分流水）、`notifications`（站内通知）、`settings`（站点设置键值对）、`friend_links`（友情链接）、`thread_resources`（主题资源下载，`mode` 为 `direct` / `credits` / `reply`，`thread_id` 唯一）、`resource_unlocks`（积分下载解锁记录，主键 `(resource_id, user_id)`）、`resource_downloads`（资源下载记录，`user_id = 0` 表示游客），索引与约束见 `db/schema.sql`。
 
 ## 本地开发
 
@@ -133,6 +143,7 @@ node scripts/smoke-test.mjs
 # 从旧版本升级：先按顺序执行增量迁移（新库可跳过，schema.sql 已包含全部结构）
 npx wrangler d1 execute cfbbs-db --remote --file=db/migrate-v1.3.sql
 npx wrangler d1 execute cfbbs-db --remote --file=db/migrate-v1.4.sql
+npx wrangler d1 execute cfbbs-db --remote --file=db/migrate-v1.5.sql
 
 # 1. 初始化线上 D1（首次或需要重置数据时执行；会清空并重建演示数据）
 npm run db:remote
@@ -155,14 +166,15 @@ npm run deploy
 | --- | --- | --- |
 | GET | `/meta` | 分区 / 版块树、站点统计、热门标签、站点设置 `settings`（6 项）与页脚友链 `links` |
 | GET | `/threads` | 主题列表：`page` `sort=latest\|hot\|essence` `board` `section` `tag` `author` `q` `limit` |
-| POST | `/threads` | 发布主题（登录，+5 积分）；可带 `poll: { multi, options[] }` 创建投票（2–8 项）；正文中 `@用户名` 会给被提及者发 `mention` 通知 |
-| GET | `/threads/:id` | 主题详情 + 回复 + 投票 + 收藏状态（浏览量 +1；未解锁时隐藏区块返回占位标记） |
+| POST | `/threads` | 发布主题（登录，+5 积分）；可带 `poll: { multi, options[] }` 创建投票（2–8 项）；可带 `resource: { name, url, mode, cost?, note? }` 附加资源下载（`mode`：`direct` \| `credits` \| `reply`，`credits` 需 `cost` 1–999 整数，非积分模式忽略 `cost`）；正文中 `@用户名` 会给被提及者发 `mention` 通知 |
+| GET | `/threads/:id` | 主题详情 + 回复 + 投票 + 收藏状态 + 资源状态 `resource`（`mode` / `cost` / `downloads` / `unlocked` / `lock_reason` / `purchased` / `owner`；未解锁时不返回下载地址；浏览量 +1） |
 | PATCH | `/threads/:id` | 置顶 / 加精 / 锁定（管理员） |
 | DELETE | `/threads/:id` | 删除主题（作者或管理员；级联清理回复、投票、收藏等） |
 | POST | `/threads/:id/like` | 点赞 / 取消点赞（被他人点赞时作者 +1 积分，取消不扣回） |
 | POST | `/threads/:id/favorite` | 收藏 / 取消收藏（登录） |
 | POST | `/threads/:id/vote` | 投票 / 改投：`{ option_ids: [..] }`，提交即替换本人全部投票记录（登录，已锁定主题不可投票） |
 | POST | `/threads/:id/replies` | 发表回复（已锁定主题不可回复，+1 积分；通知楼主并向被 `@` 的用户发 `mention` 通知） |
+| POST | `/resources/:id/download` | 下载资源并返回 `{ url, name, mode, charged, downloads, credits? }`（下载次数 +1）：`direct` 游客可下；`reply` 需登录且回复过本帖，否则 401 / 403（`reason: 'login' \| 'reply'`）；`credits` 需登录，首次兑换扣买家 `cost` 积分并转给作者（双方各记一条积分流水，解锁永久有效），余额不足 400（`reason: 'credits'`、`credits`、`cost`）；作者与管理员免费；资源不存在 404 |
 | DELETE | `/replies/:id` | 删除回复（作者或管理员；级联删除该回复产生的通知） |
 | POST | `/replies/:id/like` | 回复点赞 / 取消（回复作者 +1 积分，取消不扣回） |
 | GET | `/users/:username` | 用户资料（含签名档、封禁状态、积分、粉丝 / 关注数、关注状态）、主题、最近回复 |

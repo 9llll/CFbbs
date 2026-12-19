@@ -196,3 +196,40 @@ CREATE INDEX IF NOT EXISTS idx_credit_logs_user ON credit_logs(user_id, created_
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notifications_actor ON notifications(actor_id);
 CREATE INDEX IF NOT EXISTS idx_friend_links_sort ON friend_links(sort, id);
+
+-- 主题资源下载（每篇主题最多一个资源）
+-- mode：direct = 直接下载（游客可下）| credits = 积分下载（付费解锁一次，永久可下）| reply = 回复下载（回复本帖后解锁）
+CREATE TABLE IF NOT EXISTS thread_resources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  thread_id INTEGER NOT NULL UNIQUE REFERENCES threads(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'direct',
+  cost INTEGER NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '',
+  downloads INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+-- 积分下载的解锁记录（买家支付后永久可下载）
+CREATE TABLE IF NOT EXISTS resource_unlocks (
+  resource_id INTEGER NOT NULL REFERENCES thread_resources(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  credits INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (resource_id, user_id)
+);
+
+-- 资源下载记录（user_id = 0 表示游客直接下载）
+CREATE TABLE IF NOT EXISTS resource_downloads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  resource_id INTEGER NOT NULL REFERENCES thread_resources(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_thread_resources_user ON thread_resources(user_id);
+CREATE INDEX IF NOT EXISTS idx_resource_unlocks_user ON resource_unlocks(user_id);
+CREATE INDEX IF NOT EXISTS idx_resource_downloads_resource ON resource_downloads(resource_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_resource_downloads_user ON resource_downloads(user_id);
