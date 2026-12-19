@@ -1143,6 +1143,265 @@ const testUserH = `测试辛${stamp}`
   )
 }
 
+/* ---------------- v1.6 主题发布后编辑 ---------------- */
+section('主题编辑：权限、校验与取数')
+{
+  const metaBefore = await req('/api/meta')
+  const baseUsers = metaBefore.data.stats.users
+  const baseThreads = metaBefore.data.stats.threads
+  const baseReplies = metaBefore.data.stats.replies
+
+  const editUserA = `编辑甲${stamp}`
+  const editUserB = `编辑乙${stamp}`
+  const regA = await req('/api/auth/register', { method: 'POST', body: { username: editUserA, password: testPass } })
+  const regB = await req('/api/auth/register', { method: 'POST', body: { username: editUserB, password: testPass } })
+  const cookieA = regA.cookie
+  const cookieB = regB.cookie
+  const idA = regA.data.user?.id || 0
+  const idB = regB.data.user?.id || 0
+  check(
+    '注册两位编辑测试用户（初始 0 积分）',
+    regA.status === 201 && regB.status === 201 && regA.data.user?.credits === 0 && regB.data.user?.credits === 0 && !!cookieA && !!cookieB
+  )
+
+  // A 发布带资源的主题
+  const initTitle = '【冒烟测试】可编辑主题初始标题'
+  const initContent = '这是初始正文内容，用来验证主题发布后的编辑功能。'
+  const create = await req('/api/threads', {
+    method: 'POST',
+    cookie: cookieA,
+    body: {
+      board: 'source',
+      title: initTitle,
+      content: initContent,
+      tags: '编辑, 初版',
+      cover: 'https://example.com/smoke/cover-a.png',
+      resource: { name: '初始资源包', url: 'https://example.com/smoke/edit-v1.zip', mode: 'reply', note: '初始资源说明' },
+    },
+  })
+  const tid = create.data.id
+  check('作者发布带资源主题成功（+5 积分）', create.status === 201 && tid > 0 && (await req('/api/auth/me', { cookie: cookieA })).data.user.credits === 5)
+
+  const initialDetail = await req(`/api/threads/${tid}`)
+  const initResId = initialDetail.data.thread.resource?.id
+  const v0 = initialDetail.data.thread.views
+  const editGet1 = await req(`/api/threads/${tid}?edit=1`, { cookie: cookieA })
+  const editGet2 = await req(`/api/threads/${tid}?edit=1`, { cookie: cookieA })
+  check(
+    '编辑页取数（?edit=1）返回完整字段且不计浏览量',
+    editGet1.status === 200 &&
+      editGet1.data.thread.views === v0 &&
+      editGet2.data.thread.views === v0 &&
+      editGet1.data.thread.title === initTitle &&
+      editGet1.data.thread.content === initContent &&
+      editGet1.data.thread.cover === 'https://example.com/smoke/cover-a.png' &&
+      JSON.stringify(editGet1.data.thread.tags) === JSON.stringify(['编辑', '初版']) &&
+      editGet1.data.thread.resource?.id === initResId &&
+      editGet1.data.thread.resource?.mode === 'reply' &&
+      editGet1.data.thread.resource?.name === '初始资源包' &&
+      editGet1.data.thread.resource?.url === undefined &&
+      editGet1.data.thread.edited_at === null,
+    JSON.stringify({ v0, v1: editGet1.data.thread.views, r: editGet1.data.thread.resource })
+  )
+  const normalDetail = await req(`/api/threads/${tid}`)
+  check('普通详情访问仍正常累计浏览量', normalDetail.data.thread.views === v0 + 1)
+
+  // 权限：未登录 401；非作者 403；作者不可改管理标识
+  const anonPatch = await req(`/api/threads/${tid}`, { method: 'PATCH', body: { title: '匿名修改标题测试' } })
+  const otherPatch = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieB, body: { title: '他人修改标题测试', content: '他人修改正文' } })
+  const otherResPatch = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieB, body: { resource: { name: '他人改资源', url: 'https://example.com/smoke/hack.zip', mode: 'direct' } } })
+  const otherFlag = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieB, body: { is_pinned: true } })
+  const authorFlag = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { is_locked: true } })
+  check(
+    '未登录编辑 401；非作者 / 非管理员编辑内容、资源与标识均 403',
+    anonPatch.status === 401 && otherPatch.status === 403 && otherResPatch.status === 403 && otherFlag.status === 403 && authorFlag.status === 403,
+    [anonPatch.status, otherPatch.status, otherResPatch.status, otherFlag.status, authorFlag.status].join(',')
+  )
+
+  // 参数校验（失败不得改动主题或资源）
+  const emptyPatch = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: {} })
+  const shortTitle = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { title: 'abc' } })
+  const emptyContent = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { content: '   ' } })
+  const badCover = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { cover: 'javascript:alert(1)' } })
+  const badRes = await Promise.all([
+    req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { resource: { name: '', url: 'https://example.com/a.zip', mode: 'direct' } } }),
+    req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { resource: { name: '改', url: 'ftp://example.com/a.zip', mode: 'direct' } } }),
+    req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { resource: { name: '改', mode: 'vip' } } }),
+    req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { resource: { name: '改', mode: 'credits', cost: 0 } } }),
+    req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { resource: null } }),
+  ])
+  check('空修改 / 过短标题 / 空正文 / 非法封面 均返回 400', emptyPatch.status === 400 && shortTitle.status === 400 && emptyContent.status === 400 && badCover.status === 400)
+  check('非法资源修改（空名 / 非法地址 / 非法模式 / 0 积分 / 移除资源）均返回 400', badRes.every((r) => r.status === 400), badRes.map((r) => r.status).join(','))
+  const afterBad = await req(`/api/threads/${tid}?edit=1`)
+  check(
+    '校验失败不会改动主题与资源',
+    afterBad.data.thread.title === initTitle &&
+      afterBad.data.thread.content === initContent &&
+      afterBad.data.thread.cover === 'https://example.com/smoke/cover-a.png' &&
+      afterBad.data.thread.resource?.name === '初始资源包' &&
+      afterBad.data.thread.resource?.mode === 'reply' &&
+      afterBad.data.thread.edited_at === null
+  )
+
+  // 作者完整编辑：标题 / 正文 / 标签 / 封面清空 / 资源改价
+  const notifBBefore = (await req('/api/me/notifications', { cookie: cookieB })).data.total
+  const editedTitle = '【冒烟测试】可编辑主题修改后的标题'
+  const editedContent = `编辑后的正文内容，包含 @${editUserB} 提及，但编辑不应重复发送通知。`
+  const edit1 = await req(`/api/threads/${tid}`, {
+    method: 'PATCH',
+    cookie: cookieA,
+    body: {
+      title: editedTitle,
+      content: editedContent,
+      tags: '编辑, 更新',
+      cover: '',
+      resource: { name: '更新后的资源包', url: 'https://example.com/smoke/edit-v2.zip', mode: 'credits', cost: 6, note: '更新后的资源说明' },
+    },
+  })
+  check(
+    '作者编辑标题 / 正文 / 标签 / 封面 / 资源成功并记录编辑时间',
+    edit1.status === 200 && edit1.data.ok === true && typeof edit1.data.edited_at === 'number' && edit1.data.edited_at > 0 && edit1.data.flags.is_pinned === false && edit1.data.flags.is_locked === false,
+    JSON.stringify(edit1.data)
+  )
+  const edit1Detail = await req(`/api/threads/${tid}?edit=1`, { cookie: cookieA })
+  const t1 = edit1Detail.data.thread
+  check(
+    '编辑后详情同步更新（标题 / 正文 / 标签 / 封面清空 / edited_at）',
+    t1.title === editedTitle && t1.content === editedContent && JSON.stringify(t1.tags) === JSON.stringify(['编辑', '更新']) && t1.cover === null && t1.edited_at === edit1.data.edited_at,
+    JSON.stringify({ title: t1.title, tags: t1.tags, cover: t1.cover, e: t1.edited_at })
+  )
+  check(
+    '编辑后资源原地更新：id 不变、模式与价格生效、仍不回显下载地址',
+    t1.resource?.id === initResId && t1.resource?.name === '更新后的资源包' && t1.resource?.mode === 'credits' && t1.resource?.cost === 6 && t1.resource?.note === '更新后的资源说明' && t1.resource?.downloads === 0 && t1.resource?.url === undefined,
+    JSON.stringify(t1.resource)
+  )
+  const meAfterEdit1 = await req('/api/auth/me', { cookie: cookieA })
+  const creditsAfterEdit1 = await req('/api/me/credits', { cookie: cookieA })
+  const notifBAfter = (await req('/api/me/notifications', { cookie: cookieB })).data.total
+  check(
+    '编辑不加积分、不新增流水、不重复发 @ 提及通知',
+    meAfterEdit1.data.user.credits === 5 && creditsAfterEdit1.data.logs.total === 1 && notifBAfter === notifBBefore,
+    JSON.stringify({ credits: meAfterEdit1.data.user.credits, logs: creditsAfterEdit1.data.logs.total, nb: notifBAfter })
+  )
+  const tagNew = await req('/api/threads?tag=' + encodeURIComponent('更新'))
+  const tagOld = await req('/api/threads?tag=' + encodeURIComponent('初版'))
+  check('thread_tags 同步替换（新标签命中、旧标签不再命中）', tagNew.data.items.some((x) => x.id === tid) && !tagOld.data.items.some((x) => x.id === tid))
+
+  // 买家乙攒积分 → 按 6 积分兑换 → 作者改价 / 改模式后已兑换买家仍可下载
+  await req('/api/me/checkin', { method: 'POST', cookie: cookieB }) // B +2
+  const bPost = await req('/api/threads', { method: 'POST', cookie: cookieB, body: { board: 'chat', title: '【冒烟测试】编辑测试买家攒积分主题', content: '用于攒积分购买资源。' } })
+  check('买家乙签到并发帖后积分为 7', bPost.status === 201 && (await req('/api/auth/me', { cookie: cookieB })).data.user.credits === 7)
+
+  const buy1 = await req(`/api/resources/${initResId}/download`, { method: 'POST', cookie: cookieB })
+  check('买家按编辑后的 6 积分兑换资源成功', buy1.status === 200 && buy1.data.url === 'https://example.com/smoke/edit-v2.zip' && buy1.data.charged === 6 && buy1.data.credits === 1, JSON.stringify(buy1.data))
+  const detailB = await req(`/api/threads/${tid}`, { cookie: cookieB })
+  check(
+    '买家查看详情：已解锁、purchased 并返回实付积分',
+    detailB.data.thread.resource?.unlocked === true && detailB.data.thread.resource?.purchased === true && detailB.data.thread.resource?.paid_credits === 6 && detailB.data.thread.resource?.lock_reason === null
+  )
+
+  const edit2 = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { resource: { name: '更新后的资源包（改价）', mode: 'credits', cost: 9, note: '二次编辑' } } })
+  const detailB2 = await req(`/api/threads/${tid}`, { cookie: cookieB })
+  const buy2 = await req(`/api/resources/${initResId}/download`, { method: 'POST', cookie: cookieB })
+  check(
+    '再次编辑资源可省略下载地址（沿用原地址）并调整价格',
+    edit2.status === 200 && detailB2.data.thread.resource?.name === '更新后的资源包（改价）' && detailB2.data.thread.resource?.cost === 9 && detailB2.data.thread.resource?.url === undefined && detailB2.data.thread.resource?.paid_credits === 6,
+    JSON.stringify(detailB2.data.thread.resource)
+  )
+  check('已兑换买家在改价后重复下载免费且仍指向原地址', buy2.status === 200 && buy2.data.charged === 0 && buy2.data.url === 'https://example.com/smoke/edit-v2.zip' && buy2.data.credits === 1 && buy2.data.downloads === 2)
+
+  const edit3 = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { resource: { name: '更新后的资源包（改价）', mode: 'reply', note: '二次编辑' } } })
+  const buy3 = await req(`/api/resources/${initResId}/download`, { method: 'POST', cookie: cookieB })
+  const guestReply = await req(`/api/resources/${initResId}/download`, { method: 'POST' })
+  const guestReplyDetail = await req(`/api/threads/${tid}`)
+  check('资源改为回复下载后：已兑换买家仍免费下载', edit3.status === 200 && buy3.status === 200 && buy3.data.charged === 0 && buy3.data.url === 'https://example.com/smoke/edit-v2.zip' && buy3.data.downloads === 3)
+  check(
+    '资源改为回复下载后：游客未登录不可下载且详情锁定',
+    guestReply.status === 401 && guestReply.data.reason === 'login' && guestReplyDetail.data.thread.resource?.unlocked === false && guestReplyDetail.data.thread.resource?.lock_reason === 'reply' && guestReplyDetail.data.thread.resource?.url === undefined
+  )
+
+  // 锁定与管理员编辑
+  const editedAtBeforeLock = edit3.data.edited_at
+  const lockRes = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: adminCookie, body: { is_locked: true } })
+  const lockDetail = await req(`/api/threads/${tid}?edit=1`)
+  check('管理员锁定主题不改动最后编辑时间', lockRes.status === 200 && lockRes.data.flags.is_locked === true && typeof editedAtBeforeLock === 'number' && lockDetail.data.thread.edited_at === editedAtBeforeLock)
+  const lockedAuthorEdit = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { title: '锁定期间作者修改标题' } })
+  const lockedAuthorResEdit = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { resource: { name: '锁定期间改资源', mode: 'direct' } } })
+  check('主题锁定后作者不能编辑内容或资源（403）', lockedAuthorEdit.status === 403 && lockedAuthorResEdit.status === 403)
+  await new Promise((r) => setTimeout(r, 1100))
+  const adminEditTitle = '【冒烟测试】管理员编辑后的锁定主题标题'
+  const adminEdit = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: adminCookie, body: { title: adminEditTitle } })
+  const adminEditDetail = await req(`/api/threads/${tid}?edit=1`, { cookie: cookieA })
+  check(
+    '管理员可编辑被锁定主题（仅改标题时保留正文 / 标签 / 资源）',
+    adminEdit.status === 200 &&
+      adminEditDetail.data.thread.title === adminEditTitle &&
+      adminEditDetail.data.thread.content === editedContent &&
+      JSON.stringify(adminEditDetail.data.thread.tags) === JSON.stringify(['编辑', '更新']) &&
+      adminEditDetail.data.thread.resource?.name === '更新后的资源包（改价）' &&
+      adminEditDetail.data.thread.edited_at === adminEdit.data.edited_at &&
+      adminEdit.data.edited_at > editedAtBeforeLock,
+    JSON.stringify({ e1: editedAtBeforeLock, e2: adminEdit.data.edited_at })
+  )
+  const adminUnlock = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: adminCookie, body: { is_locked: false } })
+  const unlockedDetail = await req(`/api/threads/${tid}?edit=1`)
+  check('解锁不改动编辑时间', adminUnlock.status === 200 && adminUnlock.data.flags.is_locked === false && unlockedDetail.data.thread.edited_at === adminEdit.data.edited_at)
+  const authorEditAgain = await req(`/api/threads/${tid}`, { method: 'PATCH', cookie: cookieA, body: { title: editedTitle } })
+  check('解锁后作者恢复编辑权限', authorEditAgain.status === 200 && typeof authorEditAgain.data.edited_at === 'number')
+
+  // 编辑时新增 / 保留资源（原本没有资源的主题）
+  const noResTitle = '【冒烟测试】编辑时新增资源的主题'
+  const createNoRes = await req('/api/threads', { method: 'POST', cookie: cookieA, body: { board: 'source', title: noResTitle, content: '发布时没有资源的主题正文。', tags: '编辑' } })
+  const tid2 = createNoRes.data.id
+  const addResBad = await req(`/api/threads/${tid2}`, { method: 'PATCH', cookie: cookieA, body: { resource: { name: '新资源', url: 'not-a-url', mode: 'direct' } } })
+  const addResMissingUrl = await req(`/api/threads/${tid2}`, { method: 'PATCH', cookie: cookieA, body: { resource: { name: '缺地址新资源', mode: 'direct' } } })
+  const addRes = await req(`/api/threads/${tid2}`, { method: 'PATCH', cookie: cookieA, body: { resource: { name: '编辑时新增的直接下载资源', url: 'https://example.com/smoke/edit-added.zip', mode: 'direct', note: '编辑新增' } } })
+  const addDetail = await req(`/api/threads/${tid2}?edit=1`)
+  const addedResId = addDetail.data.thread.resource?.id
+  const guestAdded = await req(`/api/resources/${addedResId}/download`, { method: 'POST' })
+  check(
+    '编辑时可为原本没有资源的主题新增资源（非法地址 / 缺地址被拒绝，其余字段保留）',
+    createNoRes.status === 201 &&
+      addResBad.status === 400 &&
+      addResMissingUrl.status === 400 &&
+      addRes.status === 200 &&
+      addDetail.data.thread.title === noResTitle &&
+      addDetail.data.thread.content === '发布时没有资源的主题正文。' &&
+      JSON.stringify(addDetail.data.thread.tags) === JSON.stringify(['编辑']) &&
+      addDetail.data.thread.resource?.name === '编辑时新增的直接下载资源' &&
+      addDetail.data.thread.resource?.mode === 'direct' &&
+      addDetail.data.thread.resource?.cost === 0 &&
+      addDetail.data.thread.resource?.note === '编辑新增' &&
+      addDetail.data.thread.resource?.url === undefined &&
+      addDetail.data.thread.edited_at === addRes.data.edited_at,
+    JSON.stringify({ status: addRes.status, d: addDetail.data.thread })
+  )
+  check('编辑新增的资源可被游客直接下载', guestAdded.status === 200 && guestAdded.data.url === 'https://example.com/smoke/edit-added.zip' && guestAdded.data.charged === 0)
+  const rmRes = await req(`/api/threads/${tid2}`, { method: 'PATCH', cookie: cookieA, body: { resource: null } })
+  const afterRm = await req(`/api/threads/${tid2}?edit=1`)
+  check('编辑不允许移除已附加资源（400 且资源保留）', rmRes.status === 400 && afterRm.data.thread.resource?.id === addedResId)
+
+  // 清理：删除编辑测试用户应级联清理其主题、资源与解锁
+  const delA = await req(`/api/admin/users/${idA}`, { method: 'DELETE', cookie: adminCookie })
+  const delB = await req(`/api/admin/users/${idB}`, { method: 'DELETE', cookie: adminCookie })
+  const goneA = await req(`/api/threads/${tid}`)
+  const goneB = await req(`/api/threads/${tid2}`)
+  const resGone = await req(`/api/resources/${initResId}/download`, { method: 'POST' })
+  const metaEnd = await req('/api/meta')
+  check(
+    '删除编辑测试用户后主题 / 资源级联清理，数据恢复测试前规模',
+    delA.status === 200 &&
+      delB.status === 200 &&
+      goneA.status === 404 &&
+      goneB.status === 404 &&
+      resGone.status === 404 &&
+      metaEnd.data.stats.threads === baseThreads &&
+      metaEnd.data.stats.users === baseUsers &&
+      metaEnd.data.stats.replies === baseReplies,
+    JSON.stringify({ end: metaEnd.data.stats, base: { u: baseUsers, t: baseThreads, r: baseReplies } })
+  )
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`)
 if (fail) {
   console.log('失败项：')

@@ -109,7 +109,7 @@ function catListHtml(compact = false) {
           </a>`
         })
         .join('')
-      return head + subs
+      return `<div class="cat-group">${head}${subs}</div>`
     })
     .join('')
 }
@@ -211,7 +211,9 @@ function parseRoute() {
   const pathname = location.pathname.replace(/\/+$/, '') || '/'
   const query = new URLSearchParams(location.search)
   if (pathname === '/') return { name: 'home', query }
-  let m = pathname.match(/^\/t\/(\d+)$/)
+  let m = pathname.match(/^\/t\/(\d+)\/edit$/)
+  if (m) return { name: 'edit', id: parseInt(m[1], 10), query }
+  m = pathname.match(/^\/t\/(\d+)$/)
   if (m) return { name: 'thread', id: parseInt(m[1], 10), query }
   m = pathname.match(/^\/u\/([^/]+)$/)
   if (m) {
@@ -271,6 +273,7 @@ async function renderRoute({ scrollTop = true } = {}) {
   // 未登录访问发布页 / 我的收藏 / 个人设置 / 积分 / 通知 / 管理后台 → 去登录
   const loginNeeded =
     route.name === 'new' ||
+    route.name === 'edit' ||
     route.name === 'favorites' ||
     route.name === 'settings' ||
     route.name === 'credits' ||
@@ -294,6 +297,7 @@ async function renderRoute({ scrollTop = true } = {}) {
   try {
     if (route.name === 'home') view = await views.renderHome({ query: route.query })
     else if (route.name === 'thread') view = await views.renderThread({ id: route.id })
+    else if (route.name === 'edit') view = await views.renderEdit({ id: route.id })
     else if (route.name === 'user') view = await views.renderUser({ username: route.username })
     else if (route.name === 'new') view = views.renderCompose({ query: route.query })
     else if (route.name === 'auth') view = views.renderAuth({ mode: route.mode, query: route.query })
@@ -306,7 +310,7 @@ async function renderRoute({ scrollTop = true } = {}) {
     else view = views.renderNotFound()
   } catch (err) {
     if (token !== renderToken) return
-    if (err && err.status === 404 && route.name === 'thread') {
+    if (err && err.status === 404 && (route.name === 'thread' || route.name === 'edit')) {
       view = views.renderNotFound('这篇主题不存在，可能已被删除。')
     } else if (err && err.status === 404 && route.name === 'user') {
       view = views.renderNotFound('这位用户不存在，可能用户名有误。')
@@ -429,8 +433,8 @@ async function toggleLike(type, id, btn) {
     const countEl = btn.querySelector('.like-count')
     if (countEl) countEl.textContent = type === 'thread' ? String(res.likes) : res.likes > 0 ? String(res.likes) : '赞'
     if (type === 'thread') {
-      const metas = document.querySelectorAll('.article-meta .meta-item')
-      if (metas.length) metas[metas.length - 1].innerHTML = `${icon('thumbs-up', 13)}${res.likes}`
+      const likeStat = document.querySelector('.article-stats [data-stat="likes"] b')
+      if (likeStat) likeStat.textContent = String(res.likes)
     }
   } catch (err) {
     toast(err.message || '操作失败，请稍后再试', 'error')
@@ -1225,7 +1229,7 @@ async function doLogout() {
   closeDropdowns()
   closeDrawer()
   toast('已退出登录', 'success')
-  if (parseRoute().name === 'new' || parseRoute().name === 'admin') navigate('/', { replace: true })
+  if (['new', 'admin', 'edit'].includes(parseRoute().name)) navigate('/', { replace: true })
   else await reloadRoute()
   refreshMeta()
 }
@@ -1274,7 +1278,9 @@ async function submitAuth(form) {
 }
 
 async function submitCompose(form) {
-  const board = form.board.value
+  const editId = form.dataset.editId || ''
+  const isEdit = !!editId
+  const board = isEdit ? '' : form.board?.value || ''
   const title = form.title.value.trim()
   const content = form.content.value.trim()
   const tags = form.tags.value.trim()
@@ -1283,14 +1289,14 @@ async function submitCompose(form) {
   const btn = $('compose-submit')
   if (errEl) errEl.hidden = true
 
-  if (!board) return showFormError('compose-error', '请选择要发布到的版块')
+  if (!isEdit && !board) return showFormError('compose-error', '请选择要发布到的版块')
   if (title.length < 4) return showFormError('compose-error', '标题至少需要 4 个字')
   if (content.length < 2) return showFormError('compose-error', '正文内容不能为空')
   if (cover && !/^https?:\/\//i.test(cover)) return showFormError('compose-error', '封面图地址需要以 http:// 或 https:// 开头')
 
-  // 可选投票：仅在勾选「添加投票」时提交
+  // 可选投票：仅新建主题时提交
   let poll
-  if ($('poll-enable')?.checked) {
+  if (!isEdit && $('poll-enable')?.checked) {
     const options = Array.from(form.querySelectorAll('.poll-opt-input')).map((i) => i.value.trim()).filter(Boolean)
     if (options.length < 2) return showFormError('compose-error', '投票至少需要填写 2 个有效选项')
     if (options.length > 8) return showFormError('compose-error', '投票最多支持 8 个选项')
@@ -1298,9 +1304,10 @@ async function submitCompose(form) {
     poll = { multi: !!$('poll-multi')?.checked, options }
   }
 
-  // 可选资源下载：仅在勾选「附加资源」时提交
+  // 可选资源：新建时可附加；编辑时可新增或修改已有资源（已有资源的下载地址留空表示保持不变）
   let resourcePayload = null
   if ($('resource-enable')?.checked) {
+    const existingRes = isEdit && form.dataset.hasResource === '1'
     const rName = (form.elements.namedItem('resource_name')?.value || '').trim()
     const rUrl = (form.elements.namedItem('resource_url')?.value || '').trim()
     const modeEl = form.querySelector('input[name="resource_mode"]:checked')
@@ -1308,9 +1315,11 @@ async function submitCompose(form) {
     const rCostRaw = (form.elements.namedItem('resource_cost')?.value || '').trim()
     const rNote = (form.elements.namedItem('resource_note')?.value || '').trim()
     if (!rName) return showFormError('compose-error', '请填写资源名称')
-    if (!/^https?:\/\//i.test(rUrl)) return showFormError('compose-error', '资源下载地址需要以 http:// 或 https:// 开头')
+    if (!existingRes && !/^https?:\/\//i.test(rUrl)) return showFormError('compose-error', '资源下载地址需要以 http:// 或 https:// 开头')
+    if (rUrl && !/^https?:\/\//i.test(rUrl)) return showFormError('compose-error', '资源下载地址需要以 http:// 或 https:// 开头')
     if (!['direct', 'credits', 'reply'].includes(rMode)) return showFormError('compose-error', '请选择资源下载方式')
-    resourcePayload = { name: rName, url: rUrl, mode: rMode, note: rNote }
+    resourcePayload = { name: rName, mode: rMode, note: rNote }
+    if (rUrl) resourcePayload.url = rUrl
     if (rMode === 'credits') {
       const cost = Number(rCostRaw)
       if (!Number.isInteger(cost) || cost < 1 || cost > 999) return showFormError('compose-error', '积分下载需要填写 1–999 的整数积分')
@@ -1318,20 +1327,29 @@ async function submitCompose(form) {
     }
   }
 
+  const defaultLabel = isEdit ? `${icon('check', 15)}保存修改` : `${icon('arrow-up', 15)}发布主题`
   btn.disabled = true
-  btn.textContent = '发布中…'
+  btn.textContent = isEdit ? '保存中…' : '发布中…'
   try {
-    const payload = { board, title, content, tags, cover }
+    const payload = { title, content, tags, cover }
+    if (!isEdit) payload.board = board
     if (poll) payload.poll = poll
     if (resourcePayload) payload.resource = resourcePayload
-    const res = await api('/threads', { method: 'POST', body: payload })
-    toast('主题发布成功', 'success')
-    refreshMeta()
-    navigate(`/t/${res.id}`, { replace: true })
+    if (isEdit) {
+      await api(`/threads/${editId}`, { method: 'PATCH', body: payload })
+      toast('主题已更新', 'success')
+      refreshMeta()
+      navigate(`/t/${editId}`, { replace: true })
+    } else {
+      const res = await api('/threads', { method: 'POST', body: payload })
+      toast('主题发布成功', 'success')
+      refreshMeta()
+      navigate(`/t/${res.id}`, { replace: true })
+    }
   } catch (err) {
-    showFormError('compose-error', err.message || '发布失败，请稍后再试')
+    showFormError('compose-error', err.message || (isEdit ? '保存失败，请稍后再试' : '发布失败，请稍后再试'))
     btn.disabled = false
-    btn.innerHTML = `${icon('arrow-up', 15)}发布主题`
+    btn.innerHTML = defaultLabel
   }
 }
 
@@ -1686,6 +1704,9 @@ function bindEvents() {
     if (e.target.matches && e.target.matches('#compose-form input[name="title"]')) {
       const counter = $('title-count')
       if (counter) counter.textContent = `${e.target.value.length}/80`
+    } else if (e.target.matches && e.target.matches('#compose-form input[name="resource_name"]')) {
+      const counter = $('resource-name-count')
+      if (counter) counter.textContent = `${e.target.value.length}/60`
     } else if (e.target.id === 'settings-bio') {
       const counter = $('bio-count')
       if (counter) counter.textContent = `${e.target.value.length}/120`

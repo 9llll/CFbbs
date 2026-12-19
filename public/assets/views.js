@@ -482,8 +482,8 @@ function resourceCardHtml(t) {
     const label = r.mode === 'credits' && r.purchased ? '已兑换 · 立即下载' : '立即下载'
     action = `<button class="btn btn-primary resource-btn" type="button" data-action="download-resource" data-id="${r.id}">${icon('download', 15)}<span>${label}</span></button>`
     if (r.owner) status = `<span class="resource-state ok">${icon('circle-check', 13)}我发布的资源，可随时下载</span>`
-    else if (r.mode === 'credits' && r.purchased) status = `<span class="resource-state ok">${icon('circle-check', 13)}已支付 ${r.cost} 积分兑换，永久有效可重复下载</span>`
-    else if (r.mode === 'credits') status = `<span class="resource-state ok">${icon('circle-check', 13)}管理员可免费下载</span>`
+    else if (r.purchased) status = `<span class="resource-state ok">${icon('circle-check', 13)}已支付 ${r.paid_credits || r.cost} 积分兑换，永久有效可重复下载</span>`
+    else if (me && me.role === 'admin') status = `<span class="resource-state ok">${icon('circle-check', 13)}管理员可免费下载</span>`
     else if (r.mode === 'reply') status = `<span class="resource-state ok">${icon('circle-check', 13)}你已回复本帖，下载链接已解锁</span>`
     else status = `<span class="resource-state ok">${icon('circle-check', 13)}免费资源，点击即可下载</span>`
   } else if (r.lock_reason === 'reply') {
@@ -509,19 +509,19 @@ function resourceCardHtml(t) {
   }
 
   return `<div class="resource-card res-${meta.tone}" id="resource-card">
-    <div class="resource-head">
-      <span class="resource-title">${icon('package', 16)}资源下载</span>
-      <span class="resource-mode res-${meta.tone}">${icon(meta.icon, 12)}${meta.label}${r.mode === 'credits' ? ` · ${r.cost} 积分` : ''}</span>
-      <span class="resource-downloads" title="累计下载次数">${icon('download', 12)}${compactNumber(r.downloads)} 次下载</span>
-    </div>
-    <div class="resource-body">
-      <div class="resource-icon res-${meta.tone}">${icon('package', 22)}</div>
-      <div class="resource-info">
-        <div class="resource-name">${escapeHtml(r.name)}</div>
-        ${r.note ? `<p class="resource-note">${escapeHtml(r.note)}</p>` : ''}
-        <div class="resource-meta">${status}</div>
+    <div class="resource-icon">${icon('package', 22)}</div>
+    <div class="resource-info">
+      <div class="resource-label">
+        <span class="resource-title">${icon('download', 12)}资源下载</span>
+        <span class="resource-mode">${icon(meta.icon, 12)}${meta.label}${r.mode === 'credits' ? ` · ${r.cost} 积分` : ''}</span>
       </div>
-      <div class="resource-action">${action}</div>
+      <div class="resource-name">${escapeHtml(r.name)}</div>
+      ${r.note ? `<p class="resource-note">${escapeHtml(r.note)}</p>` : ''}
+      <div class="resource-meta">${status}</div>
+    </div>
+    <div class="resource-side">
+      ${action}
+      <span class="resource-downloads" title="累计下载次数">${icon('download', 11)}已下载 ${compactNumber(r.downloads)} 次</span>
     </div>
   </div>`
 }
@@ -604,6 +604,7 @@ export async function renderThread({ id }) {
   const me = state.user
   const isAdmin = me && me.role === 'admin'
   const isOwner = me && me.username === t.author.username
+  const canEdit = !!me && (isOwner || isAdmin) && (!t.is_locked || isAdmin)
   const authorUrl = `/u/${encodeURIComponent(t.author.username)}`
 
   const badges = [
@@ -624,15 +625,20 @@ export async function renderThread({ id }) {
       ${badges ? `<div class="article-badges">${badges}</div>` : ''}
       <h1 class="article-title">${escapeHtml(t.title)}</h1>
       <div class="article-meta">
-        <a class="author-chip" href="${authorUrl}" data-link>
-          ${avatarHtml(t.author, 28)}
-          <span class="author-name">${escapeHtml(t.author.username)}</span>
-          ${roleBadge(t.author.role)}
-        </a>
-        <span class="meta-item" title="发布时间">${icon('clock', 13)}${fmtDateTime(t.created_at)}</span>
-        <span class="meta-item" title="浏览">${icon('eye', 14)}${compactNumber(t.views)}</span>
-        <span class="meta-item" title="回复">${icon('message-circle', 13)}${t.replies_count}</span>
-        <span class="meta-item" title="点赞">${icon('thumbs-up', 13)}${t.likes}</span>
+        <div class="article-author">
+          <a class="author-chip" href="${authorUrl}" data-link>
+            ${avatarHtml(t.author, 30)}
+            <span class="author-name">${escapeHtml(t.author.username)}</span>
+            ${roleBadge(t.author.role)}
+          </a>
+          <span class="meta-item" title="发布时间">${icon('clock', 13)}${fmtDateTime(t.created_at)}</span>
+          ${t.edited_at ? `<span class="meta-item meta-edited" title="最后编辑于 ${fmtDateTime(t.edited_at)}">${icon('pencil', 12)}已编辑</span>` : ''}
+        </div>
+        <div class="article-stats" aria-label="主题数据">
+          <span class="meta-stat" title="浏览量">${icon('eye', 14)}<b>${compactNumber(t.views)}</b><span>浏览</span></span>
+          <span class="meta-stat" title="回复数">${icon('message-circle', 13)}<b>${t.replies_count}</b><span>回复</span></span>
+          <span class="meta-stat" title="点赞数" data-stat="likes">${icon('thumbs-up', 13)}<b>${t.likes}</b><span>点赞</span></span>
+        </div>
       </div>
     </header>
 
@@ -651,29 +657,33 @@ export async function renderThread({ id }) {
 
     ${t.author.signature ? `<div class="article-signature"><span class="signature-label">签名</span><span>${escapeHtml(t.author.signature)}</span></div>` : ''}
 
-    <div class="article-actions">
-      <button class="like-btn${t.liked ? ' active' : ''}" type="button" data-action="like-thread" data-id="${t.id}" aria-pressed="${t.liked}">
-        ${icon('thumbs-up', 16)}<span>点赞</span><b class="like-count">${t.likes}</b>
-      </button>
-      <button class="ghost-btn fav-btn${t.favorited ? ' active' : ''}" type="button" data-action="toggle-favorite" data-id="${t.id}" aria-pressed="${t.favorited}">
-        ${icon('bookmark', 15)}<span class="fav-label">${t.favorited ? '已收藏' : '收藏'}</span>${t.favorites_count > 0 ? `<b class="fav-count">${t.favorites_count}</b>` : ''}
-      </button>
-      <button class="ghost-btn" type="button" data-action="focus-reply">${icon('message-circle', 15)}回复</button>
-      <button class="ghost-btn" type="button" data-action="copy-link">${icon('link', 15)}复制链接</button>
-      ${isOwner && !isAdmin ? `<button class="ghost-btn danger" type="button" data-action="delete-thread" data-id="${t.id}">${icon('trash', 15)}删除</button>` : ''}
-    </div>
-
-    ${
-      isAdmin
-        ? `<div class="admin-bar">
-            <span class="admin-label">${icon('shield', 13)}管理员操作</span>
-            <button class="ghost-btn sm${t.is_pinned ? ' active' : ''}" type="button" data-action="admin-flag" data-id="${t.id}" data-flag="is_pinned" data-value="${t.is_pinned ? 0 : 1}">${icon('pin', 14)}${t.is_pinned ? '取消置顶' : '置顶'}</button>
-            <button class="ghost-btn sm${t.is_essence ? ' active' : ''}" type="button" data-action="admin-flag" data-id="${t.id}" data-flag="is_essence" data-value="${t.is_essence ? 0 : 1}">${icon('sparkles', 14)}${t.is_essence ? '取消精华' : '加精'}</button>
-            <button class="ghost-btn sm${t.is_locked ? ' active' : ''}" type="button" data-action="admin-flag" data-id="${t.id}" data-flag="is_locked" data-value="${t.is_locked ? 0 : 1}">${icon('lock', 14)}${t.is_locked ? '解锁' : '锁定'}</button>
-            <button class="ghost-btn sm danger" type="button" data-action="delete-thread" data-id="${t.id}">${icon('trash', 14)}删除主题</button>
-          </div>`
-        : ''
-    }
+    <footer class="article-footer">
+      <div class="article-actions">
+        <button class="like-btn${t.liked ? ' active' : ''}" type="button" data-action="like-thread" data-id="${t.id}" aria-pressed="${t.liked}">
+          ${icon('thumbs-up', 16)}<span>点赞</span><b class="like-count">${t.likes}</b>
+        </button>
+        <button class="ghost-btn fav-btn${t.favorited ? ' active' : ''}" type="button" data-action="toggle-favorite" data-id="${t.id}" aria-pressed="${t.favorited}">
+          ${icon('bookmark', 15)}<span class="fav-label">${t.favorited ? '已收藏' : '收藏'}</span>${t.favorites_count > 0 ? `<b class="fav-count">${t.favorites_count}</b>` : ''}
+        </button>
+        <button class="ghost-btn reply-btn" type="button" data-action="focus-reply">${icon('message-circle', 15)}回复</button>
+        <div class="article-more">
+          <button class="link-act" type="button" data-action="copy-link">${icon('link', 14)}复制链接</button>
+          ${canEdit ? `<a class="link-act" href="/t/${t.id}/edit" data-link>${icon('pencil', 14)}编辑</a>` : ''}
+          ${isOwner && !isAdmin ? `<button class="link-act danger" type="button" data-action="delete-thread" data-id="${t.id}">${icon('trash', 14)}删除</button>` : ''}
+        </div>
+      </div>
+      ${
+        isAdmin
+          ? `<div class="admin-bar">
+              <span class="admin-label">${icon('shield', 13)}管理员操作</span>
+              <button class="ghost-btn sm${t.is_pinned ? ' active' : ''}" type="button" data-action="admin-flag" data-id="${t.id}" data-flag="is_pinned" data-value="${t.is_pinned ? 0 : 1}">${icon('pin', 14)}${t.is_pinned ? '取消置顶' : '置顶'}</button>
+              <button class="ghost-btn sm${t.is_essence ? ' active' : ''}" type="button" data-action="admin-flag" data-id="${t.id}" data-flag="is_essence" data-value="${t.is_essence ? 0 : 1}">${icon('sparkles', 14)}${t.is_essence ? '取消精华' : '加精'}</button>
+              <button class="ghost-btn sm${t.is_locked ? ' active' : ''}" type="button" data-action="admin-flag" data-id="${t.id}" data-flag="is_locked" data-value="${t.is_locked ? 0 : 1}">${icon('lock', 14)}${t.is_locked ? '解锁' : '锁定'}</button>
+              <button class="ghost-btn sm danger" type="button" data-action="delete-thread" data-id="${t.id}">${icon('trash', 14)}删除主题</button>
+            </div>`
+          : ''
+      }
+    </footer>
   </article>
 
   <section class="card replies-card" id="replies">
@@ -700,10 +710,9 @@ export async function renderThread({ id }) {
 
 /* ================================ 发布主题 ================================ */
 
-export function renderCompose({ query }) {
-  const selected = query.get('board') || ''
+function composeBoardOptions(selected) {
   const sections = state.meta?.sections || []
-  const options = sections
+  return sections
     .map(
       (s) =>
         `<optgroup label="${escapeHtml(s.name)}">${s.boards
@@ -711,47 +720,33 @@ export function renderCompose({ query }) {
           .join('')}</optgroup>`
     )
     .join('')
+}
 
-  const html = `<section class="card compose">
-    <div class="card-head">
-      <span class="head-icon">${icon('pen-line', 16)}</span>
-      <h1 class="head-title">发布主题</h1>
-      <span class="head-meta">支持 Markdown</span>
-    </div>
-    <form class="compose-form" id="compose-form" novalidate>
-      <div class="field-grid">
-        <label class="field">
-          <span class="field-label">发布到版块</span>
-          <div class="select-wrap">${icon('layout-grid', 15)}<select name="board" required>${options}</select>${icon('chevron-down', 15, 'select-arrow')}</div>
-        </label>
-        <label class="field">
-          <span class="field-label">标签 <em>最多 5 个，用逗号分隔</em></span>
-          <input name="tags" type="text" maxlength="80" placeholder="例如：Cloudflare, 建站教程">
-        </label>
-      </div>
-      <label class="field">
-        <span class="field-label">标题 <em>4-80 个字</em></span>
-        <div class="input-counter">
-          <input name="title" type="text" maxlength="80" placeholder="一句话说清楚你想聊什么" required autocomplete="off">
-          <span class="counter" id="title-count">0/80</span>
-        </div>
-      </label>
-      <div class="field">
-        <div class="field-head">
-          <span class="field-label">正文</span>
-          <div class="editor-tools">
-            <button type="button" class="editor-tool-btn" data-action="insert-hide" title="把选中的文字设为「回复后可见」">${icon('lock', 13)}<span>回复可见</span></button>
-            <div class="editor-tabs" role="tablist">
-              <button type="button" class="editor-tab active" data-editor-tab="write">编辑</button>
-              <button type="button" class="editor-tab" data-editor-tab="preview">预览</button>
-            </div>
-          </div>
-        </div>
-        <textarea name="content" id="compose-content" rows="13" maxlength="20000" placeholder="支持 Markdown：**加粗**、*斜体*、行内代码、代码块、&gt; 引用、- 列表、[链接](https://...)、@提及。用 [hide]内容[/hide] 可设置回复后可见" required></textarea>
-        <p class="editor-tip">${icon('info', 12)}<span>小提示：先选中文字再点「回复可见」，或用 <code>[hide]内容[/hide]</code> 包裹需要回复才能看到的内容。</span></p>
-        <div class="md-body compose-preview" id="compose-preview" hidden></div>
-      </div>
-      <details class="advanced" id="poll-builder">
+/* 发布页 / 编辑页共用同一套表单；edit 传入主题详情（GET /threads/:id?edit=1）时进入编辑模式 */
+export function renderCompose({ query, edit = null }) {
+  const isEdit = !!edit
+  const t = edit || null
+  const selected = isEdit ? t.board.slug : query.get('board') || ''
+  const res = isEdit ? t.resource || null : null
+  const resMode = res ? res.mode : 'direct'
+  const resCost = res && res.mode === 'credits' ? res.cost : 5
+  const resTitleCount = res ? Array.from(res.name).length : 0
+
+  const boardField = isEdit
+    ? `<div class="field">
+        <span class="field-label">所在版块</span>
+        <div class="compose-fixed">${icon('layout-grid', 15)}<span class="chip" style="--chip:${escapeHtml(t.board.color)}">${escapeHtml(t.board.name)}</span><span class="compose-fixed-note">版块发布后不可更改</span></div>
+      </div>`
+    : `<label class="field">
+        <span class="field-label">发布到版块</span>
+        <div class="select-wrap">${icon('layout-grid', 15)}<select name="board" required>${composeBoardOptions(selected)}</select>${icon('chevron-down', 15, 'select-arrow')}</div>
+      </label>`
+
+  const pollBlock = isEdit
+    ? t.poll
+      ? `<div class="compose-note">${icon('bar-chart', 14)}<span>本帖已包含投票，投票发布后不可修改；标题、正文与资源仍可继续编辑。</span></div>`
+      : ''
+    : `<details class="advanced" id="poll-builder">
         <summary>${icon('bar-chart', 14)}高级选项：添加投票</summary>
         <div class="poll-builder">
           <label class="poll-switch"><input type="checkbox" id="poll-enable"><span class="poll-switch-ui"></span><span>为这篇主题添加投票</span></label>
@@ -767,46 +762,99 @@ export function renderCompose({ query }) {
             </div>
           </div>
         </div>
-      </details>
-      <details class="advanced" id="resource-builder">
-        <summary>${icon('package', 14)}高级选项：附加资源下载（直接 / 积分 / 回复下载）</summary>
+      </details>`
+
+  const resSummary = res
+    ? `高级选项：资源下载（当前：${RESOURCE_MODE_META[res.mode]?.label || '已附加'}）`
+    : '高级选项：附加资源下载（直接 / 积分 / 回复下载）'
+  const resHint = res
+    ? '保存后立即生效；已兑换的用户不受影响，仍可继续下载。已附加的资源暂不支持移除，可将下载方式改为「直接下载」。'
+    : isEdit
+      ? '每篇主题最多附加 1 个资源，保存后立即生效；作者本人与管理员始终可以免费下载。'
+      : '每篇主题最多附加 1 个资源，发布后仍可回来编辑；作者本人与管理员始终可以免费下载。'
+  const resUrlPlaceholder = res
+    ? '留空表示保持原下载地址不变（地址不回显，填写新链接可替换）'
+    : 'https://pan.example.com/file/xxx 或文件直链'
+
+  const html = `<section class="card compose">
+    <div class="card-head">
+      <span class="head-icon">${icon(isEdit ? 'pencil' : 'pen-line', 16)}</span>
+      <h1 class="head-title">${isEdit ? '编辑主题' : '发布主题'}</h1>
+      <span class="head-meta">${isEdit ? '保存后立即更新' : '支持 Markdown'}</span>
+    </div>
+    <form class="compose-form" id="compose-form" novalidate${isEdit ? ` data-edit-id="${t.id}" data-has-resource="${res ? '1' : '0'}"` : ''}>
+      <div class="field-grid">
+        ${boardField}
+        <label class="field">
+          <span class="field-label">标签 <em>最多 5 个，用逗号分隔</em></span>
+          <input name="tags" type="text" maxlength="80" placeholder="例如：Cloudflare, 建站教程" value="${isEdit ? escapeHtml(t.tags.join(', ')) : ''}">
+        </label>
+      </div>
+      <label class="field">
+        <span class="field-label">标题 <em>4-80 个字</em></span>
+        <div class="input-counter">
+          <input name="title" type="text" maxlength="80" placeholder="一句话说清楚你想聊什么" required autocomplete="off" value="${isEdit ? escapeHtml(t.title) : ''}">
+          <span class="counter" id="title-count">${isEdit ? Array.from(t.title).length : 0}/80</span>
+        </div>
+      </label>
+      <div class="field">
+        <div class="field-head">
+          <span class="field-label">正文</span>
+          <div class="editor-tools">
+            <button type="button" class="editor-tool-btn" data-action="insert-hide" title="把选中的文字设为「回复后可见」">${icon('lock', 13)}<span>回复可见</span></button>
+            <div class="editor-tabs" role="tablist">
+              <button type="button" class="editor-tab active" data-editor-tab="write">编辑</button>
+              <button type="button" class="editor-tab" data-editor-tab="preview">预览</button>
+            </div>
+          </div>
+        </div>
+        <textarea name="content" id="compose-content" rows="13" maxlength="20000" placeholder="支持 Markdown：**加粗**、*斜体*、行内代码、代码块、&gt; 引用、- 列表、[链接](https://...)、@提及。用 [hide]内容[/hide] 可设置回复后可见" required>${isEdit ? escapeHtml(t.content) : ''}</textarea>
+        <p class="editor-tip">${icon('info', 12)}<span>小提示：先选中文字再点「回复可见」，或用 <code>[hide]内容[/hide]</code> 包裹需要回复才能看到的内容。</span></p>
+        <div class="md-body compose-preview" id="compose-preview" hidden></div>
+      </div>
+      ${pollBlock}
+      <details class="advanced" id="resource-builder"${res ? ' open' : ''}>
+        <summary>${icon('package', 14)}${resSummary}</summary>
         <div class="resource-builder">
-          <label class="poll-switch"><input type="checkbox" id="resource-enable"><span class="poll-switch-ui"></span><span>为这篇主题附加一个可下载资源</span></label>
-          <div class="resource-builder-fields" id="resource-fields" hidden>
+          <label class="poll-switch"><input type="checkbox" id="resource-enable"${res ? ' checked disabled' : ''}><span class="poll-switch-ui"></span><span>${res ? '已附加资源（可修改下方信息）' : '为这篇主题附加一个可下载资源'}</span></label>
+          <div class="resource-builder-fields" id="resource-fields"${res ? '' : ' hidden'}>
             <label class="field">
               <span class="field-label">资源名称 <em>最多 60 字</em></span>
-              <input class="text-input" name="resource_name" type="text" maxlength="60" placeholder="例如：主题源码包 v1.2（含示例配置）" autocomplete="off">
+              <div class="input-counter">
+                <input class="text-input" name="resource_name" type="text" maxlength="60" placeholder="例如：主题源码包 v1.2（含示例配置）" autocomplete="off" value="${res ? escapeHtml(res.name) : ''}">
+                <span class="counter" id="resource-name-count">${resTitleCount}/60</span>
+              </div>
             </label>
             <label class="field">
-              <span class="field-label">下载地址 <em>需以 http:// 或 https:// 开头</em></span>
-              <input class="text-input" name="resource_url" type="url" maxlength="500" placeholder="https://pan.example.com/file/xxx 或文件直链" autocomplete="off" spellcheck="false">
+              <span class="field-label">下载地址 <em>${res ? '留空保持原地址不变' : '需以 http:// 或 https:// 开头'}</em></span>
+              <input class="text-input" name="resource_url" type="url" maxlength="500" placeholder="${resUrlPlaceholder}" autocomplete="off" spellcheck="false">
             </label>
             <div class="field">
               <span class="field-label">下载方式</span>
               <div class="res-mode-pick" role="radiogroup" aria-label="下载方式">
                 <label class="res-mode-opt">
-                  <input type="radio" name="resource_mode" value="direct" checked>
+                  <input type="radio" name="resource_mode" value="direct"${resMode === 'direct' ? ' checked' : ''}>
                   <span class="res-mode-card"><b>${icon('download', 14)}直接下载</b><em>所有人（含游客）点击即可下载，无需登录或积分</em></span>
                 </label>
                 <label class="res-mode-opt">
-                  <input type="radio" name="resource_mode" value="credits">
+                  <input type="radio" name="resource_mode" value="credits"${resMode === 'credits' ? ' checked' : ''}>
                   <span class="res-mode-card"><b>${icon('coins', 14)}积分下载</b><em>访客支付积分兑换，兑换后永久可下载，积分全部归作者</em></span>
                 </label>
                 <label class="res-mode-opt">
-                  <input type="radio" name="resource_mode" value="reply">
+                  <input type="radio" name="resource_mode" value="reply"${resMode === 'reply' ? ' checked' : ''}>
                   <span class="res-mode-card"><b>${icon('message-circle', 14)}回复下载</b><em>访客回复本帖后即可获取下载链接</em></span>
                 </label>
               </div>
             </div>
-            <label class="field" id="resource-cost-field" hidden>
+            <label class="field" id="resource-cost-field"${resMode === 'credits' ? '' : ' hidden'}>
               <span class="field-label">所需积分 <em>1–999 的整数，访客下载时支付给作者</em></span>
-              <input class="text-input" name="resource_cost" type="number" min="1" max="999" step="1" value="5" placeholder="例如：5">
+              <input class="text-input" name="resource_cost" type="number" min="1" max="999" step="1" value="${resCost}" placeholder="例如：5">
             </label>
             <label class="field">
               <span class="field-label">资源说明 <em>选填，最多 100 字</em></span>
-              <input class="text-input" name="resource_note" type="text" maxlength="100" placeholder="例如：解压密码 xianyu，内含源码与部署笔记" autocomplete="off">
+              <input class="text-input" name="resource_note" type="text" maxlength="100" placeholder="例如：解压密码 xianyu，内含源码与部署笔记" autocomplete="off" value="${res ? escapeHtml(res.note || '') : ''}">
             </label>
-            <p class="resource-builder-hint">${icon('info', 12)}<span>每篇主题最多附加 1 个资源，发布后暂不支持修改；作者本人与管理员始终可以免费下载。</span></p>
+            <p class="resource-builder-hint">${icon('info', 12)}<span>${resHint}</span></p>
           </div>
         </div>
       </details>
@@ -814,18 +862,46 @@ export function renderCompose({ query }) {
         <summary>${icon('chevron-right', 14)}高级选项：自定义封面图</summary>
         <label class="field">
           <span class="field-label">封面图片地址（选填）</span>
-          <input name="cover" type="url" maxlength="500" placeholder="https://... 留空将按版块自动生成封面">
+          <input name="cover" type="url" maxlength="500" placeholder="https://... 留空将按版块自动生成封面" value="${isEdit && t.cover ? escapeHtml(t.cover) : ''}">
         </label>
       </details>
       <p class="form-error" id="compose-error" role="alert" hidden></p>
       <div class="compose-actions">
-        <a class="btn btn-soft" href="/" data-link>取消</a>
-        <button class="btn btn-primary" type="submit" id="compose-submit">${icon('arrow-up', 15)}发布主题</button>
+        <a class="btn btn-soft" href="${isEdit ? `/t/${t.id}` : '/'}" data-link>取消</a>
+        <button class="btn btn-primary" type="submit" id="compose-submit">${icon(isEdit ? 'check' : 'arrow-up', 15)}${isEdit ? '保存修改' : '发布主题'}</button>
       </div>
     </form>
   </section>`
 
-  return { title: pageTitle('发布主题'), html, rail: { kind: 'home' } }
+  return { title: pageTitle(isEdit ? '编辑主题' : '发布主题'), html, rail: { kind: 'home' } }
+}
+
+/* 编辑主题：先取主题详情（?edit=1 不计浏览量），校验权限后复用发布表单 */
+export async function renderEdit({ id }) {
+  const data = await api(`/threads/${id}?edit=1`)
+  const t = data.thread
+  const me = state.user
+  const isAdmin = me && me.role === 'admin'
+  const isOwner = me && me.username === t.author.username
+  if (!me || (!isOwner && !isAdmin)) {
+    return editDenied(t.id, 'lock', '无法编辑', '你无权编辑这篇主题，只有作者本人或管理员可以编辑。')
+  }
+  if (t.is_locked && !isAdmin) {
+    return editDenied(t.id, 'lock', '主题已锁定', '主题被锁定后无法继续编辑，如需修改请联系管理员。')
+  }
+  return renderCompose({ query: new URLSearchParams(), edit: t })
+}
+
+function editDenied(id, iconName, title, desc) {
+  const html = `<section class="card notfound">
+    ${emptyState(
+      iconName,
+      title,
+      desc,
+      `<div class="nf-actions"><a class="btn btn-primary btn-sm" href="/t/${id}" data-link>${icon('chevron-left', 14)}返回主题</a></div>`
+    )}
+  </section>`
+  return { title: pageTitle(title), html, rail: { kind: 'home' } }
 }
 
 /* ================================ 登录 / 注册 ================================ */

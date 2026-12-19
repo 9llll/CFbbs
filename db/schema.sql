@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS threads (
   likes INTEGER NOT NULL DEFAULT 0,
   replies_count INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
-  last_reply_at INTEGER
+  last_reply_at INTEGER,
+  edited_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS thread_tags (

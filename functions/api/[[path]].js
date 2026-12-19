@@ -125,15 +125,18 @@ async function handleDownloadResource(env, id, user) {
   const now = Math.floor(Date.now() / 1000)
   const isFree = !!user && (user.id === res.user_id || user.role === 'admin')
   let charged = 0
+  // 已兑换记录优先：无论作者之后如何修改下载方式 / 积分价格，已兑换用户永久可下载且不再扣分
+  const unlock = user
+    ? await env.DB.prepare('SELECT credits FROM resource_unlocks WHERE resource_id = ? AND user_id = ?').bind(res.id, user.id).first()
+    : null
 
-  if (res.mode === 'reply' && !isFree) {
+  if (res.mode === 'reply' && !isFree && !unlock) {
     if (!user) return fail('请先登录并回复本帖，即可下载该资源', 401, { reason: 'login' })
     const replied = await env.DB.prepare('SELECT 1 AS x FROM replies WHERE thread_id = ? AND user_id = ? LIMIT 1').bind(res.thread_id, user.id).first()
     if (!replied) return fail('回复本帖后即可下载该资源', 403, { reason: 'reply' })
-  } else if (res.mode === 'credits' && !isFree) {
+  } else if (res.mode === 'credits' && !isFree && !unlock) {
     if (!user) return fail('请先登录后兑换该资源', 401, { reason: 'login' })
-    const unlock = await env.DB.prepare('SELECT credits FROM resource_unlocks WHERE resource_id = ? AND user_id = ?').bind(res.id, user.id).first()
-    if (!unlock) {
+    {
       const cost = Math.max(1, res.cost)
       const buyer = await env.DB.prepare('SELECT credits FROM users WHERE id = ?').bind(user.id).first()
       const balance = buyer?.credits ?? 0
@@ -574,11 +577,11 @@ async function handleListThreads(env, url) {
 
 /* ------------------------------- 主题详情 ------------------------------- */
 
-async function handleGetThread(env, request, id) {
+async function handleGetThread(env, request, id, url) {
   const user = await getSessionUser(env, request)
   const row = await env.DB.prepare(
     `SELECT t.id, t.title, t.content, t.cover, t.tags, t.is_pinned, t.is_essence, t.is_locked,
-            t.views, t.likes, t.replies_count, t.created_at, t.last_reply_at, t.user_id,
+            t.views, t.likes, t.replies_count, t.created_at, t.last_reply_at, t.edited_at, t.user_id,
             b.name AS board_name, b.slug AS board_slug, b.color AS board_color, b.icon AS board_icon, b.description AS board_description,
             s.name AS section_name, s.slug AS section_slug, s.color AS section_color,
             u.username AS author_username, u.color AS author_color, u.role AS author_role, u.bio AS author_bio,
@@ -591,7 +594,9 @@ async function handleGetThread(env, request, id) {
   ).bind(id).first()
   if (!row) return fail('主题不存在或已被删除', 404)
 
-  await env.DB.prepare('UPDATE threads SET views = views + 1 WHERE id = ?').bind(id).run()
+  // 编辑页取数（?edit=1）不计入浏览量
+  const skipView = !!url && url.searchParams.get('edit') === '1'
+  if (!skipView) await env.DB.prepare('UPDATE threads SET views = views + 1 WHERE id = ?').bind(id).run()
 
   const viewerId = user ? user.id : 0
   const isAdmin = !!user && user.role === 'admin'
@@ -632,11 +637,12 @@ async function handleGetThread(env, request, id) {
   if (resourceRow) {
     const resourceOwner = !!user && user.id === resourceRow.user_id
     const resourceFree = !!user && (resourceOwner || isAdmin)
-    let purchased = false
-    if (resourceRow.mode === 'credits' && user) {
-      purchased = !!(await env.DB.prepare('SELECT 1 AS x FROM resource_unlocks WHERE resource_id = ? AND user_id = ?').bind(resourceRow.id, user.id).first())
-    }
-    const resUnlocked = resourceRow.mode === 'direct' || resourceFree || (resourceRow.mode === 'reply' ? !!repliedRow : purchased)
+    const unlockRow = user
+      ? await env.DB.prepare('SELECT credits FROM resource_unlocks WHERE resource_id = ? AND user_id = ?').bind(resourceRow.id, user.id).first()
+      : null
+    const purchased = !!unlockRow
+    const resUnlocked =
+      resourceRow.mode === 'direct' || resourceFree || purchased || (resourceRow.mode === 'reply' && !!repliedRow)
     resource = {
       id: resourceRow.id,
       name: resourceRow.name,
@@ -647,6 +653,7 @@ async function handleGetThread(env, request, id) {
       unlocked: resUnlocked,
       lock_reason: resUnlocked ? null : resourceRow.mode,
       purchased,
+      paid_credits: unlockRow?.credits ?? 0,
       owner: resourceOwner,
     }
   }
@@ -678,11 +685,12 @@ async function handleGetThread(env, request, id) {
       is_pinned: !!row.is_pinned,
       is_essence: !!row.is_essence,
       is_locked: !!row.is_locked,
-      views: row.views + 1,
+      views: row.views + (skipView ? 0 : 1),
       likes: row.likes,
       replies_count: row.replies_count,
       created_at: row.created_at,
       last_reply_at: row.last_reply_at || row.created_at,
+      edited_at: row.edited_at || null,
       favorited: !!favRow,
       favorites_count: favCountRow?.c ?? 0,
       poll,
@@ -798,20 +806,146 @@ async function handleCreateThread(env, request, user) {
 
 /* ------------------------------- 管理员操作 ------------------------------- */
 
+function parseStoredTags(raw) {
+  try {
+    const v = JSON.parse(raw || '[]')
+    return Array.isArray(v) ? v : []
+  } catch {
+    return []
+  }
+}
+
+// PATCH /threads/:id
+// - 管理员：置顶 / 精华 / 锁定（is_pinned / is_essence / is_locked）
+// - 作者或管理员：编辑标题 / 正文 / 标签 / 封面（title / content / tags / cover），并可新增或修改附加资源（resource）
+//   主题被锁定后仅管理员可编辑；编辑不重复加积分、不重发 @ 提及通知
 async function handlePatchThread(env, request, id, user) {
-  if (!user || user.role !== 'admin') return fail('仅管理员可以执行该操作', 403)
-  const row = await env.DB.prepare('SELECT id, is_pinned, is_essence, is_locked FROM threads WHERE id = ?').bind(id).first()
+  const row = await env.DB.prepare(
+    `SELECT t.id, t.user_id, t.title, t.content, t.cover, t.tags, t.is_pinned, t.is_essence, t.is_locked, t.edited_at
+     FROM threads t WHERE t.id = ?`
+  ).bind(id).first()
   if (!row) return fail('主题不存在或已被删除', 404)
-  const body = await readBody(request)
-  const next = {
+
+  const body = (await readBody(request)) || {}
+  const hasFlag = body.is_pinned !== undefined || body.is_essence !== undefined || body.is_locked !== undefined
+  const hasContent =
+    body.title !== undefined || body.content !== undefined || body.tags !== undefined || body.cover !== undefined
+  const hasResource = body.resource !== undefined
+  const isAdmin = user.role === 'admin'
+  const isAuthor = row.user_id === user.id
+
+  if (hasFlag && !isAdmin) return fail('仅管理员可以执行该操作', 403)
+  if ((hasContent || hasResource) && !isAuthor && !isAdmin) return fail('你无权编辑这篇主题', 403)
+  if ((hasContent || hasResource) && !isAdmin && row.is_locked) return fail('主题已锁定，无法编辑', 403)
+  if (!hasFlag && !hasContent && !hasResource) return fail('没有需要修改的内容')
+
+  const now = Math.floor(Date.now() / 1000)
+  const stmts = []
+
+  // 管理标识
+  const flags = {
     is_pinned: body.is_pinned === undefined ? row.is_pinned : body.is_pinned ? 1 : 0,
     is_essence: body.is_essence === undefined ? row.is_essence : body.is_essence ? 1 : 0,
     is_locked: body.is_locked === undefined ? row.is_locked : body.is_locked ? 1 : 0,
   }
-  await env.DB.prepare('UPDATE threads SET is_pinned = ?, is_essence = ?, is_locked = ? WHERE id = ?')
-    .bind(next.is_pinned, next.is_essence, next.is_locked, id)
-    .run()
-  return json({ ok: true, flags: { is_pinned: !!next.is_pinned, is_essence: !!next.is_essence, is_locked: !!next.is_locked } })
+  if (hasFlag) {
+    stmts.push(
+      env.DB.prepare('UPDATE threads SET is_pinned = ?, is_essence = ?, is_locked = ? WHERE id = ?').bind(
+        flags.is_pinned,
+        flags.is_essence,
+        flags.is_locked,
+        id
+      )
+    )
+  }
+
+  // 标题 / 正文 / 标签 / 封面
+  let nextTitle = row.title
+  let nextContent = row.content
+  let nextCover = row.cover || null
+  let nextTags = null
+  if (hasContent) {
+    if (body.title !== undefined) {
+      nextTitle = cleanLine(body.title || '', 80)
+      if (nextTitle.length < 4) return fail('标题至少需要 4 个字')
+    }
+    if (body.content !== undefined) {
+      nextContent = cleanText(body.content || '', 20000)
+      if (nextContent.length < 2) return fail('正文内容不能为空')
+    }
+    if (body.tags !== undefined) nextTags = normalizeTags(body.tags)
+    if (body.cover !== undefined) {
+      if (body.cover === null || !String(body.cover).trim()) nextCover = null
+      else {
+        const c = cleanLine(body.cover, 500)
+        if (!isValidHttpUrl(c)) return fail('封面图地址需要以 http:// 或 https:// 开头')
+        nextCover = c
+      }
+    }
+    const tagsToStore = nextTags === null ? parseStoredTags(row.tags) : nextTags
+    stmts.push(
+      env.DB.prepare('UPDATE threads SET title = ?, content = ?, cover = ?, tags = ?, edited_at = ? WHERE id = ?').bind(
+        nextTitle,
+        nextContent,
+        nextCover,
+        JSON.stringify(tagsToStore),
+        now,
+        id
+      )
+    )
+    if (nextTags !== null) {
+      stmts.push(env.DB.prepare('DELETE FROM thread_tags WHERE thread_id = ?').bind(id))
+      for (const t of nextTags) {
+        stmts.push(env.DB.prepare('INSERT OR IGNORE INTO thread_tags (thread_id, tag) VALUES (?, ?)').bind(id, t))
+      }
+    }
+  }
+
+  // 附加资源：已存在则更新（已兑换用户继续有效），不存在则新增；暂不支持移除
+  let editedAt = row.edited_at || null
+  if (hasContent) editedAt = now
+  if (hasResource) {
+    if (body.resource === null) return fail('暂不支持移除主题资源，可将下载方式改为「直接下载」')
+    // 已有资源：下载地址不回显给前端，留空时沿用原地址
+    const existingResource = await env.DB.prepare('SELECT id, url FROM thread_resources WHERE thread_id = ?').bind(id).first()
+    const resInput = typeof body.resource === 'object' && !Array.isArray(body.resource) ? { ...body.resource } : body.resource
+    if (existingResource && resInput && typeof resInput === 'object' && !String(resInput.url || '').trim()) {
+      resInput.url = existingResource.url
+    }
+    const parsedRes = parseResourceBody(resInput)
+    if (parsedRes.error) return fail(parsedRes.error)
+    const r = parsedRes.value
+    if (existingResource) {
+      stmts.push(
+        env.DB.prepare('UPDATE thread_resources SET name = ?, url = ?, mode = ?, cost = ?, note = ? WHERE id = ?').bind(
+          r.name,
+          r.url,
+          r.mode,
+          r.cost,
+          r.note,
+          existingResource.id
+        )
+      )
+    } else {
+      stmts.push(
+        env.DB.prepare(
+          'INSERT INTO thread_resources (thread_id, user_id, name, url, mode, cost, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        ).bind(id, row.user_id, r.name, r.url, r.mode, r.cost, r.note, now)
+      )
+    }
+    if (!hasContent) {
+      stmts.push(env.DB.prepare('UPDATE threads SET edited_at = ? WHERE id = ?').bind(now, id))
+    }
+    editedAt = now
+  }
+
+  if (stmts.length) await env.DB.batch(stmts)
+  return json({
+    ok: true,
+    id,
+    edited_at: editedAt,
+    flags: { is_pinned: !!flags.is_pinned, is_essence: !!flags.is_essence, is_locked: !!flags.is_locked },
+  })
 }
 
 async function handleDeleteThread(env, id, user) {
@@ -1732,7 +1866,7 @@ export async function onRequest(context) {
     let m = path.match(/^\/threads\/(\d{1,10})$/)
     if (m) {
       const id = parseInt(m[1], 10)
-      if (method === 'GET') return await handleGetThread(env, request, id)
+      if (method === 'GET') return await handleGetThread(env, request, id, url)
       const user = await getSessionUser(env, request)
       if (!user) return fail('请先登录后再操作', 401)
       if (method === 'PATCH') return await handlePatchThread(env, request, id, user)
