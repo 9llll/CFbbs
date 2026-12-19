@@ -4,7 +4,7 @@ import { json, fail, readBody, isSameOrigin } from '../_lib/http.js'
 import { hashPassword, verifyPassword, createSession, getSessionUser, destroySession, isBanActive } from '../_lib/auth.js'
 import {
   USERNAME_RE, pickColor, cleanText, cleanLine, normalizeTags, pageParam, isValidHttpUrl,
-  rowToListItem, THREAD_LIST_SELECT,
+  rowToListItem, THREAD_LIST_SELECT, stripMarkdown, settingsFromRows,
 } from '../_lib/util.js'
 
 const PAGE_SIZE = 12
@@ -31,7 +31,7 @@ function safeDecode(s) {
 function publicUser(u) {
   return {
     id: u.id, username: u.username, role: u.role, color: u.color, bio: u.bio,
-    signature: u.signature || '', created_at: u.created_at,
+    signature: u.signature || '', credits: u.credits ?? 0, created_at: u.created_at,
   }
 }
 
@@ -87,10 +87,295 @@ async function getPoll(env, threadId, viewerId) {
   return buildPoll(pollRow.is_multi, optRes.results || [], (myRes.results || []).map((r) => r.option_id), votersRow?.c ?? 0)
 }
 
+/* ------------------------------- 积分 / 签到 / 通知辅助 ------------------------------- */
+
+const MENTION_RE = /@([\u4e00-\u9fa5A-Za-z0-9_]{2,16})/g
+
+// 当前时间对应的北京时间日期 YYYY-MM-DD
+function cstDayKey(now) {
+  return new Date((now + 8 * 3600) * 1000).toISOString().slice(0, 10)
+}
+
+function shiftDayKey(day, delta) {
+  return new Date(Date.parse(day + 'T00:00:00Z') + delta * 86400000).toISOString().slice(0, 10)
+}
+
+function extractMentionNames(text) {
+  const found = []
+  const src = String(text || '')
+  MENTION_RE.lastIndex = 0
+  let m
+  while ((m = MENTION_RE.exec(src))) {
+    if (!found.includes(m[1])) found.push(m[1])
+  }
+  return found
+}
+
+function snippet(text, max = 80) {
+  const cleaned = String(text || '').replace(HIDE_RE, ' [隐藏内容] ')
+  return stripMarkdown(cleaned, max)
+}
+
+// 查询文本中被 @ 到的真实用户 → [{ id, username }]
+async function resolveMentions(env, text) {
+  const names = extractMentionNames(text)
+  if (!names.length) return []
+  const ph = names.map(() => '?').join(',')
+  const res = await env.DB.prepare(`SELECT id, username FROM users WHERE username IN (${ph})`).bind(...names).all()
+  return res.results || []
+}
+
+async function getCheckinState(env, userId) {
+  const now = Math.floor(Date.now() / 1000)
+  const today = cstDayKey(now)
+  const yesterday = shiftDayKey(today, -1)
+  const [last, totalRow] = await Promise.all([
+    env.DB.prepare('SELECT day, streak FROM checkins WHERE user_id = ? ORDER BY day DESC LIMIT 1').bind(userId).first(),
+    env.DB.prepare('SELECT COUNT(*) AS c FROM checkins WHERE user_id = ?').bind(userId).first(),
+  ])
+  const checked = !!last && last.day === today
+  const streak = last && (last.day === today || last.day === yesterday) ? last.streak : 0
+  return { checked_today: checked, streak, total_days: totalRow?.c ?? 0, today, yesterday }
+}
+
+// 签到奖励：基础 2 分，连续签到每天 +1，最多 +5（即连续 6 天起每次 7 分）
+function checkinReward(streak) {
+  return 2 + Math.min(Math.max(streak - 1, 0), 5)
+}
+
+// 当前用户完整信息（积分、未读通知、签到状态），用于 /auth/me 及登录 / 注册返回
+async function buildMe(env, user) {
+  const [unreadRow, ck] = await Promise.all([
+    env.DB.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND is_read = 0').bind(user.id).first(),
+    getCheckinState(env, user.id),
+  ])
+  return {
+    ...publicUser(user),
+    unread: unreadRow?.c ?? 0,
+    checked_in_today: ck.checked_today,
+    checkin_streak: ck.streak,
+  }
+}
+
+async function handleCheckin(env, user) {
+  const now = Math.floor(Date.now() / 1000)
+  const state = await getCheckinState(env, user.id)
+  if (state.checked_today) return fail('今天已经签到过了，明天再来吧', 409)
+  const streak = state.streak > 0 ? state.streak + 1 : 1
+  const reward = checkinReward(streak)
+  const reason = `每日签到（连续 ${streak} 天）`
+  try {
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO checkins (user_id, day, streak, credits, created_at) VALUES (?, ?, ?, ?, ?)').bind(user.id, state.today, streak, reward, now),
+      env.DB.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').bind(reward, user.id),
+      env.DB.prepare('INSERT INTO credit_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').bind(user.id, reward, reason, now),
+    ])
+  } catch (err) {
+    const msg = String(err && err.message)
+    if (msg.includes('UNIQUE') || msg.includes('PRIMARY')) return fail('今天已经签到过了，明天再来吧', 409)
+    throw err
+  }
+  const fresh = await env.DB.prepare('SELECT credits FROM users WHERE id = ?').bind(user.id).first()
+  return json({ ok: true, reward, streak, credits: fresh?.credits ?? 0, checked_in_today: true })
+}
+
+async function handleCredits(env, url, user) {
+  const page = pageParam(url.searchParams.get('page'))
+  const limit = 12
+  const totalRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM credit_logs WHERE user_id = ?').bind(user.id).first()
+  const total = totalRow?.c ?? 0
+  const pages = Math.max(1, Math.ceil(total / limit))
+  const safePage = Math.min(page, pages)
+  const [ck, logsRes, rankRes, creditRow] = await Promise.all([
+    getCheckinState(env, user.id),
+    env.DB.prepare('SELECT id, delta, reason, created_at FROM credit_logs WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?')
+      .bind(user.id, limit, (safePage - 1) * limit)
+      .all(),
+    env.DB.prepare('SELECT id, username, color, role, credits FROM users ORDER BY credits DESC, id ASC LIMIT 10').all(),
+    env.DB.prepare('SELECT credits FROM users WHERE id = ?').bind(user.id).first(),
+  ])
+  const credits = creditRow?.credits ?? 0
+  const myRankRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM users WHERE credits > ? OR (credits = ? AND id < ?)')
+    .bind(credits, credits, user.id)
+    .first()
+  const nextStreak = ck.checked_today ? ck.streak : ck.streak > 0 ? ck.streak + 1 : 1
+  return json({
+    credits,
+    my_rank: (myRankRow?.c ?? 0) + 1,
+    checkin: {
+      checked_today: ck.checked_today,
+      streak: ck.streak,
+      total_days: ck.total_days,
+      next_streak: nextStreak,
+      next_reward: checkinReward(nextStreak),
+    },
+    ranking: (rankRes.results || []).map((r, i) => ({
+      rank: i + 1, id: r.id, username: r.username, color: r.color, role: r.role, credits: r.credits, is_me: r.id === user.id,
+    })),
+    logs: {
+      items: (logsRes.results || []).map((l) => ({ id: l.id, delta: l.delta, reason: l.reason, created_at: l.created_at })),
+      page: safePage,
+      pages,
+      total,
+      pageSize: limit,
+    },
+  })
+}
+
+async function handleNotifications(env, url, user) {
+  const page = pageParam(url.searchParams.get('page'))
+  const limit = 12
+  const totalRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ?').bind(user.id).first()
+  const total = totalRow?.c ?? 0
+  const pages = Math.max(1, Math.ceil(total / limit))
+  const safePage = Math.min(page, pages)
+  const [listRes, unreadRow] = await Promise.all([
+    env.DB.prepare(
+      `SELECT n.id, n.type, n.thread_id, n.reply_id, n.content, n.is_read, n.created_at,
+              a.username AS actor_username, a.color AS actor_color, a.role AS actor_role,
+              t.title AS thread_title
+       FROM notifications n
+       LEFT JOIN users a ON a.id = n.actor_id
+       LEFT JOIN threads t ON t.id = n.thread_id
+       WHERE n.user_id = ?
+       ORDER BY n.created_at DESC, n.id DESC LIMIT ? OFFSET ?`
+    )
+      .bind(user.id, limit, (safePage - 1) * limit)
+      .all(),
+    env.DB.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND is_read = 0').bind(user.id).first(),
+  ])
+  return json({
+    items: (listRes.results || []).map((n) => ({
+      id: n.id, type: n.type, thread_id: n.thread_id, reply_id: n.reply_id, content: n.content || '',
+      is_read: !!n.is_read, created_at: n.created_at, thread_title: n.thread_title || '',
+      actor: n.actor_username ? { username: n.actor_username, color: n.actor_color, role: n.actor_role } : null,
+    })),
+    unread: unreadRow?.c ?? 0,
+    page: safePage,
+    pages,
+    total,
+    pageSize: limit,
+  })
+}
+
+async function handleReadNotifications(env, request, user) {
+  const body = await readBody(request)
+  if (body.all === true) {
+    await env.DB.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0').bind(user.id).run()
+  } else {
+    const id = parseInt(body.id, 10)
+    if (!Number.isInteger(id) || id <= 0) return fail('参数不正确')
+    const row = await env.DB.prepare('SELECT id FROM notifications WHERE id = ? AND user_id = ?').bind(id, user.id).first()
+    if (!row) return fail('通知不存在', 404)
+    await env.DB.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?').bind(id, user.id).run()
+  }
+  const fresh = await env.DB.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND is_read = 0').bind(user.id).first()
+  return json({ ok: true, unread: fresh?.c ?? 0 })
+}
+
+/* ------------------------------- 站点设置 / 友情链接 ------------------------------- */
+
+const SETTING_LIMITS = {
+  site_name: 20,
+  site_tagline: 30,
+  site_summary: 60,
+  site_description: 160,
+  footer_text: 120,
+  announcement: 200,
+}
+
+async function getSiteSettings(env) {
+  const res = await env.DB.prepare('SELECT key, value FROM settings').all()
+  return settingsFromRows(res.results || [])
+}
+
+async function getFriendLinks(env) {
+  const res = await env.DB.prepare('SELECT id, name, url, description, sort FROM friend_links ORDER BY sort ASC, id ASC').all()
+  return (res.results || []).map((l) => ({ id: l.id, name: l.name, url: l.url, description: l.description || '', sort: l.sort }))
+}
+
+async function handleAdminGetSettings(env) {
+  const [settings, links] = await Promise.all([getSiteSettings(env), getFriendLinks(env)])
+  return json({ settings, links })
+}
+
+async function handleAdminUpdateSettings(env, request) {
+  const body = await readBody(request)
+  const input = body.settings && typeof body.settings === 'object' ? body.settings : null
+  if (!input) return fail('参数不正确')
+  const stmts = []
+  for (const [key, max] of Object.entries(SETTING_LIMITS)) {
+    if (input[key] === undefined) continue
+    const val = cleanLine(input[key], max)
+    if (key === 'site_name' && !val) return fail('站点名称不能为空')
+    stmts.push(env.DB.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').bind(key, val))
+  }
+  if (!stmts.length) return fail('没有需要保存的设置')
+  await env.DB.batch(stmts)
+  return json({ ok: true, settings: await getSiteSettings(env) })
+}
+
+function parseLinkBody(body, partial) {
+  const out = {}
+  if (!partial || body.name !== undefined) {
+    const name = cleanLine(body.name || '', 20)
+    if (!name) return { error: '请填写友链名称' }
+    out.name = name
+  }
+  if (!partial || body.url !== undefined) {
+    const url = cleanLine(body.url || '', 300)
+    if (!isValidHttpUrl(url)) return { error: '友链地址需要以 http:// 或 https:// 开头' }
+    out.url = url
+  }
+  if (!partial || body.description !== undefined) out.description = cleanLine(body.description || '', 60)
+  if (body.sort !== undefined && body.sort !== '') {
+    const sort = parseInt(body.sort, 10)
+    if (!Number.isInteger(sort) || sort < 0 || sort > 9999) return { error: '排序需为 0–9999 的整数' }
+    out.sort = sort
+  }
+  return { data: out }
+}
+
+async function handleAdminCreateLink(env, request) {
+  const body = await readBody(request)
+  const parsed = parseLinkBody(body, false)
+  if (parsed.error) return fail(parsed.error)
+  const d = parsed.data
+  if (d.sort === undefined) {
+    const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(sort), 0) AS m FROM friend_links').first()
+    d.sort = (maxRow?.m ?? 0) + 1
+  }
+  const now = Math.floor(Date.now() / 1000)
+  const res = await env.DB.prepare('INSERT INTO friend_links (name, url, description, sort, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(d.name, d.url, d.description || '', d.sort, now)
+    .run()
+  return json({ ok: true, link: { id: res.meta.last_row_id, name: d.name, url: d.url, description: d.description || '', sort: d.sort } }, 201)
+}
+
+async function handleAdminUpdateLink(env, request, id) {
+  const existing = await env.DB.prepare('SELECT id, name, url, description, sort FROM friend_links WHERE id = ?').bind(id).first()
+  if (!existing) return fail('友链不存在', 404)
+  const body = await readBody(request)
+  const parsed = parseLinkBody(body, true)
+  if (parsed.error) return fail(parsed.error)
+  const next = { name: existing.name, url: existing.url, description: existing.description || '', sort: existing.sort, ...parsed.data }
+  await env.DB.prepare('UPDATE friend_links SET name = ?, url = ?, description = ?, sort = ? WHERE id = ?')
+    .bind(next.name, next.url, next.description, next.sort, id)
+    .run()
+  return json({ ok: true, link: { id, ...next } })
+}
+
+async function handleAdminDeleteLink(env, id) {
+  const existing = await env.DB.prepare('SELECT id FROM friend_links WHERE id = ?').bind(id).first()
+  if (!existing) return fail('友链不存在', 404)
+  await env.DB.prepare('DELETE FROM friend_links WHERE id = ?').bind(id).run()
+  return json({ ok: true })
+}
+
 /* ------------------------------- 元信息 ------------------------------- */
 
 async function handleMeta(env) {
-  const [sectionsRes, statsRow, tagsRes] = await Promise.all([
+  const [sectionsRes, statsRow, tagsRes, settingsRes, linksRes] = await Promise.all([
     env.DB.prepare(
       `SELECT s.id AS section_id, s.name AS section_name, s.slug AS section_slug, s.color AS section_color,
               b.id AS board_id, b.name AS board_name, b.slug AS board_slug, b.description AS board_desc,
@@ -106,6 +391,8 @@ async function handleMeta(env) {
               (SELECT COUNT(*) FROM threads WHERE created_at >= ?) AS today_threads`
     ).bind(startOfTodayCST()).first(),
     env.DB.prepare('SELECT tag, COUNT(*) AS count FROM thread_tags GROUP BY tag ORDER BY count DESC, tag ASC LIMIT 24').all(),
+    env.DB.prepare('SELECT key, value FROM settings').all(),
+    env.DB.prepare('SELECT id, name, url, description FROM friend_links ORDER BY sort ASC, id ASC').all(),
   ])
 
   const map = new Map()
@@ -129,6 +416,8 @@ async function handleMeta(env) {
       todayThreads: statsRow?.today_threads ?? 0,
     },
     hotTags: (tagsRes.results || []).map((t) => ({ tag: t.tag, count: t.count })),
+    settings: settingsFromRows(settingsRes.results || []),
+    links: (linksRes.results || []).map((l) => ({ id: l.id, name: l.name, url: l.url, description: l.description || '' })),
   })
 }
 
@@ -358,6 +647,18 @@ async function handleCreateThread(env, request, user) {
   for (const t of tags) {
     followUps.push(env.DB.prepare('INSERT OR IGNORE INTO thread_tags (thread_id, tag) VALUES (?, ?)').bind(id, t))
   }
+  // 发布主题 +5 积分
+  followUps.push(env.DB.prepare('UPDATE users SET credits = credits + 5 WHERE id = ?').bind(user.id))
+  followUps.push(env.DB.prepare('INSERT INTO credit_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').bind(user.id, 5, '发布主题', now))
+  // 正文中 @ 到的用户 → 提及通知
+  const mentioned = await resolveMentions(env, content)
+  for (const m of mentioned) {
+    if (m.id === user.id) continue
+    followUps.push(
+      env.DB.prepare("INSERT INTO notifications (user_id, actor_id, type, thread_id, content, created_at) VALUES (?, ?, 'mention', ?, ?, ?)")
+        .bind(m.id, user.id, id, snippet(content), now)
+    )
+  }
   if (followUps.length) await env.DB.batch(followUps)
   return json({ ok: true, id }, 201)
 }
@@ -385,7 +686,8 @@ async function handleDeleteThread(env, id, user) {
   if (!row) return fail('主题不存在或已被删除', 404)
   if (row.user_id !== user.id && user.role !== 'admin') return fail('你无权删除这篇主题', 403)
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM likes WHERE (target_type = 'thread' AND target_id = ?) OR (target_type = 'reply' AND target_id IN (SELECT id FROM replies WHERE thread_id = ?))").bind(id, id),
+    env.DB.prepare('DELETE FROM likes WHERE (target_type = \'thread\' AND target_id = ?) OR (target_type = \'reply\' AND target_id IN (SELECT id FROM replies WHERE thread_id = ?))').bind(id, id),
+    env.DB.prepare('DELETE FROM notifications WHERE thread_id = ?').bind(id),
     env.DB.prepare('DELETE FROM favorites WHERE thread_id = ?').bind(id),
     env.DB.prepare('DELETE FROM poll_votes WHERE thread_id = ?').bind(id),
     env.DB.prepare('DELETE FROM poll_options WHERE thread_id = ?').bind(id),
@@ -608,6 +910,7 @@ async function handleAdminBatchThreads(env, request) {
            OR (target_type = 'reply' AND target_id IN (SELECT id FROM replies WHERE thread_id IN (${ph})))`
       ).bind(...ids, ...ids),
       env.DB.prepare(`DELETE FROM favorites WHERE thread_id IN (${ph})`).bind(...ids),
+      env.DB.prepare(`DELETE FROM notifications WHERE thread_id IN (${ph})`).bind(...ids),
       env.DB.prepare(`DELETE FROM poll_votes WHERE thread_id IN (${ph})`).bind(...ids),
       env.DB.prepare(`DELETE FROM poll_options WHERE thread_id IN (${ph})`).bind(...ids),
       env.DB.prepare(`DELETE FROM polls WHERE thread_id IN (${ph})`).bind(...ids),
@@ -821,12 +1124,16 @@ async function handleAdminDeleteUser(env, id, actor) {
     env.DB.prepare('DELETE FROM favorites WHERE user_id = ?').bind(id),
     env.DB.prepare('DELETE FROM follows WHERE follower_id = ? OR followee_id = ?').bind(id, id),
     env.DB.prepare('DELETE FROM poll_votes WHERE user_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM checkins WHERE user_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM credit_logs WHERE user_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM notifications WHERE user_id = ? OR actor_id = ?').bind(id, id),
   ]
   if (ownIds.length) {
     stmts.push(env.DB.prepare(`DELETE FROM favorites WHERE thread_id IN (${ownPh})`).bind(...ownIds))
     stmts.push(env.DB.prepare(`DELETE FROM poll_votes WHERE thread_id IN (${ownPh})`).bind(...ownIds))
     stmts.push(env.DB.prepare(`DELETE FROM poll_options WHERE thread_id IN (${ownPh})`).bind(...ownIds))
     stmts.push(env.DB.prepare(`DELETE FROM polls WHERE thread_id IN (${ownPh})`).bind(...ownIds))
+    stmts.push(env.DB.prepare(`DELETE FROM notifications WHERE thread_id IN (${ownPh})`).bind(...ownIds))
   }
   stmts.push(
     env.DB.prepare('DELETE FROM likes WHERE user_id = ?').bind(id),
@@ -839,6 +1146,8 @@ async function handleAdminDeleteUser(env, id, actor) {
     stmts.push(env.DB.prepare(`DELETE FROM likes WHERE target_type = 'thread' AND target_id IN (${ownPh})`).bind(...ownIds))
     stmts.push(env.DB.prepare(`DELETE FROM thread_tags WHERE thread_id IN (${ownPh})`).bind(...ownIds))
   }
+  // 该用户在其他主题下发表的回复被删除时，同时清理指向这些回复的通知
+  stmts.push(env.DB.prepare('DELETE FROM notifications WHERE reply_id IN (SELECT id FROM replies WHERE user_id = ?)').bind(id))
   stmts.push(env.DB.prepare('DELETE FROM replies WHERE user_id = ?').bind(id))
   if (ownIds.length) {
     stmts.push(env.DB.prepare(`DELETE FROM replies WHERE thread_id IN (${ownPh})`).bind(...ownIds))
@@ -867,7 +1176,7 @@ async function handleCreateReply(env, request, id, user) {
   const quote = cleanLine(body.quote || '', 16) || null
   if (content.length < 2) return fail('回复内容不能为空')
 
-  const thread = await env.DB.prepare('SELECT id, is_locked, replies_count FROM threads WHERE id = ?').bind(id).first()
+  const thread = await env.DB.prepare('SELECT id, user_id, title, is_locked, replies_count FROM threads WHERE id = ?').bind(id).first()
   if (!thread) return fail('主题不存在或已被删除', 404)
   if (thread.is_locked) return fail('该主题已锁定，暂时无法回复', 403)
 
@@ -878,15 +1187,39 @@ async function handleCreateReply(env, request, id, user) {
   )
     .bind(id, user.id, content, quote, floor, now)
     .run()
-  await env.DB.prepare('UPDATE threads SET replies_count = replies_count + 1, last_reply_at = ? WHERE id = ?')
-    .bind(now, id)
-    .run()
+  const replyId = res.meta.last_row_id
+
+  const snip = snippet(content)
+  const stmts = [
+    env.DB.prepare('UPDATE threads SET replies_count = replies_count + 1, last_reply_at = ? WHERE id = ?').bind(now, id),
+    // 回复 +1 积分
+    env.DB.prepare('UPDATE users SET credits = credits + 1 WHERE id = ?').bind(user.id),
+    env.DB.prepare('INSERT INTO credit_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').bind(user.id, 1, '发表回复', now),
+  ]
+  const notified = new Set()
+  if (thread.user_id !== user.id) {
+    notified.add(thread.user_id)
+    stmts.push(
+      env.DB.prepare("INSERT INTO notifications (user_id, actor_id, type, thread_id, reply_id, content, created_at) VALUES (?, ?, 'reply', ?, ?, ?, ?)")
+        .bind(thread.user_id, user.id, id, replyId, snip, now)
+    )
+  }
+  const mentioned = await resolveMentions(env, content)
+  for (const m of mentioned) {
+    if (m.id === user.id || notified.has(m.id)) continue
+    notified.add(m.id)
+    stmts.push(
+      env.DB.prepare("INSERT INTO notifications (user_id, actor_id, type, thread_id, reply_id, content, created_at) VALUES (?, ?, 'mention', ?, ?, ?, ?)")
+        .bind(m.id, user.id, id, replyId, snip, now)
+    )
+  }
+  await env.DB.batch(stmts)
 
   return json(
     {
       ok: true,
       reply: {
-        id: res.meta.last_row_id,
+        id: replyId,
         floor,
         content,
         quote_username: quote,
@@ -907,6 +1240,7 @@ async function handleDeleteReply(env, id, user) {
   if (row.user_id !== user.id && user.role !== 'admin') return fail('你无权删除这条回复', 403)
   await env.DB.batch([
     env.DB.prepare("DELETE FROM likes WHERE target_type = 'reply' AND target_id = ?").bind(id),
+    env.DB.prepare('DELETE FROM notifications WHERE reply_id = ?').bind(id),
     env.DB.prepare('DELETE FROM replies WHERE id = ?').bind(id),
     env.DB.prepare('UPDATE replies SET floor = floor - 1 WHERE thread_id = ? AND floor > ?').bind(row.thread_id, row.floor),
     env.DB.prepare('UPDATE threads SET replies_count = MAX(replies_count - 1, 0) WHERE id = ?').bind(row.thread_id),
@@ -918,7 +1252,10 @@ async function handleDeleteReply(env, id, user) {
 
 async function toggleLike(env, user, type, id) {
   const table = type === 'thread' ? 'threads' : 'replies'
-  const target = await env.DB.prepare(`SELECT id FROM ${table} WHERE id = ?`).bind(id).first()
+  const target =
+    type === 'thread'
+      ? await env.DB.prepare('SELECT id, user_id FROM threads WHERE id = ?').bind(id).first()
+      : await env.DB.prepare('SELECT id, user_id FROM replies WHERE id = ?').bind(id).first()
   if (!target) return fail('内容不存在或已被删除', 404)
 
   const existing = await env.DB.prepare('SELECT 1 AS x FROM likes WHERE user_id = ? AND target_type = ? AND target_id = ?')
@@ -930,10 +1267,20 @@ async function toggleLike(env, user, type, id) {
     await env.DB.prepare(`UPDATE ${table} SET likes = MAX(likes - 1, 0) WHERE id = ?`).bind(id).run()
     liked = false
   } else {
-    await env.DB.prepare('INSERT OR IGNORE INTO likes (user_id, target_type, target_id, created_at) VALUES (?, ?, ?, ?)')
-      .bind(user.id, type, id, Math.floor(Date.now() / 1000))
-      .run()
-    await env.DB.prepare(`UPDATE ${table} SET likes = likes + 1 WHERE id = ?`).bind(id).run()
+    const now = Math.floor(Date.now() / 1000)
+    const stmts = [
+      env.DB.prepare('INSERT OR IGNORE INTO likes (user_id, target_type, target_id, created_at) VALUES (?, ?, ?, ?)').bind(user.id, type, id, now),
+      env.DB.prepare(`UPDATE ${table} SET likes = likes + 1 WHERE id = ?`).bind(id),
+    ]
+    // 被点赞的内容作者 +1 积分（自己点赞自己的内容不重复奖励）
+    if (target.user_id !== user.id) {
+      stmts.push(env.DB.prepare('UPDATE users SET credits = credits + 1 WHERE id = ?').bind(target.user_id))
+      stmts.push(
+        env.DB.prepare('INSERT INTO credit_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)')
+          .bind(target.user_id, 1, type === 'thread' ? '主题获赞' : '回复获赞', now)
+      )
+    }
+    await env.DB.batch(stmts)
     liked = true
   }
   const fresh = await env.DB.prepare(`SELECT likes FROM ${table} WHERE id = ?`).bind(id).first()
@@ -996,8 +1343,12 @@ async function toggleFollow(env, viewer, username) {
     await env.DB.prepare('DELETE FROM follows WHERE follower_id = ? AND followee_id = ?').bind(viewer.id, target.id).run()
     following = false
   } else {
+    const now = Math.floor(Date.now() / 1000)
     await env.DB.prepare('INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)')
-      .bind(viewer.id, target.id, Math.floor(Date.now() / 1000))
+      .bind(viewer.id, target.id, now)
+      .run()
+    await env.DB.prepare("INSERT INTO notifications (user_id, actor_id, type, created_at) VALUES (?, ?, 'follow', ?)")
+      .bind(target.id, viewer.id, now)
       .run()
     following = true
   }
@@ -1035,7 +1386,7 @@ async function handleMyFavorites(env, url, user) {
 
 async function handleGetUser(env, request, username) {
   const now = Math.floor(Date.now() / 1000)
-  const u = await env.DB.prepare('SELECT id, username, role, color, bio, signature, banned_until, ban_reason, created_at FROM users WHERE username = ?')
+  const u = await env.DB.prepare('SELECT id, username, role, color, bio, signature, credits, banned_until, ban_reason, created_at FROM users WHERE username = ?')
     .bind(username)
     .first()
   if (!u) return fail('用户不存在', 404)
@@ -1116,7 +1467,13 @@ async function handleRegister(env, request) {
 
   const cookie = await createSession(env, id, request)
   return json(
-    { ok: true, user: { id, username, role: 'user', color: pickColor(username), bio: '', signature: '', created_at: now } },
+    {
+      ok: true,
+      user: {
+        id, username, role: 'user', color: pickColor(username), bio: '', signature: '', credits: 0,
+        created_at: now, unread: 0, checked_in_today: false, checkin_streak: 0,
+      },
+    },
     201,
     { 'set-cookie': cookie }
   )
@@ -1140,7 +1497,7 @@ async function handleLogin(env, request) {
 
   const cookie = await createSession(env, row.id, request)
   await env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(Math.floor(Date.now() / 1000), row.id).run()
-  return json({ ok: true, user: publicUser(row) }, 200, { 'set-cookie': cookie })
+  return json({ ok: true, user: await buildMe(env, row) }, 200, { 'set-cookie': cookie })
 }
 
 async function handleUpdateMe(env, request, user) {
@@ -1157,7 +1514,8 @@ async function handleUpdateMe(env, request, user) {
   }
   if (!changed) return fail('没有需要更新的内容')
   await env.DB.prepare('UPDATE users SET bio = ?, signature = ? WHERE id = ?').bind(next.bio, next.signature, user.id).run()
-  return json({ ok: true, user: { ...user, bio: next.bio, signature: next.signature } })
+  const fresh = await env.DB.prepare('SELECT id, username, role, color, bio, signature, credits, created_at FROM users WHERE id = ?').bind(user.id).first()
+  return json({ ok: true, user: await buildMe(env, fresh) })
 }
 
 /* ------------------------------- 路由入口 ------------------------------- */
@@ -1187,6 +1545,16 @@ export async function onRequest(context) {
       if (path === '/admin/threads/batch' && method === 'POST') return await handleAdminBatchThreads(env, request)
       if (path === '/admin/replies' && method === 'GET') return await handleAdminReplies(env, url)
       if (path === '/admin/users' && method === 'GET') return await handleAdminUsers(env, url)
+      if (path === '/admin/settings' && method === 'GET') return await handleAdminGetSettings(env)
+      if (path === '/admin/settings' && method === 'PUT') return await handleAdminUpdateSettings(env, request)
+      if (path === '/admin/links' && method === 'POST') return await handleAdminCreateLink(env, request)
+      const lm = path.match(/^\/admin\/links\/(\d{1,10})$/)
+      if (lm) {
+        const lid = parseInt(lm[1], 10)
+        if (method === 'PATCH') return await handleAdminUpdateLink(env, request, lid)
+        if (method === 'DELETE') return await handleAdminDeleteLink(env, lid)
+        return fail('不支持的请求方法', 405)
+      }
       const pm = path.match(/^\/admin\/users\/(\d{1,10})\/password$/)
       if (pm) {
         if (method === 'POST') return await handleAdminResetPassword(env, request, parseInt(pm[1], 10))
@@ -1228,11 +1596,31 @@ export async function onRequest(context) {
       return fail('不支持的请求方法', 405)
     }
 
-    // ---- 我的收藏（需登录） ----
+    // ---- 我的收藏 / 签到 / 积分 / 通知（需登录） ----
     if (path === '/me/favorites' && method === 'GET') {
       const user = await getSessionUser(env, request)
       if (!user) return fail('请先登录后再操作', 401)
       return await handleMyFavorites(env, url, user)
+    }
+    if (path === '/me/checkin' && method === 'POST') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('请先登录后再签到', 401)
+      return await handleCheckin(env, user)
+    }
+    if (path === '/me/credits' && method === 'GET') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('请先登录后再查看积分', 401)
+      return await handleCredits(env, url, user)
+    }
+    if (path === '/me/notifications' && method === 'GET') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('请先登录后再查看通知', 401)
+      return await handleNotifications(env, url, user)
+    }
+    if (path === '/me/notifications/read' && method === 'POST') {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('请先登录后再操作', 401)
+      return await handleReadNotifications(env, request, user)
     }
 
     m = path.match(/^\/threads\/(\d{1,10})\/like$/)
@@ -1296,12 +1684,13 @@ export async function onRequest(context) {
     }
     if (path === '/auth/me' && method === 'GET') {
       const user = await getSessionUser(env, request)
-      return json({ user: user ? publicUser(user) : null })
+      if (!user) return json({ user: null })
+      return json({ user: await buildMe(env, user) })
     }
     if (path === '/auth/me' && method === 'PATCH') {
       const user = await getSessionUser(env, request)
       if (!user) return fail('请先登录后再操作', 401)
-      return await handleUpdateMe(env, request, publicUser(user))
+      return await handleUpdateMe(env, request, user)
     }
 
     return fail('接口不存在', 404)

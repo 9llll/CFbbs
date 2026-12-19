@@ -93,7 +93,7 @@ export async function getSessionUser(env, request) {
   if (!token) return null
   const hash = await sha256Hex(token)
   const row = await env.DB.prepare(
-    `SELECT u.id, u.username, u.role, u.color, u.bio, u.signature, u.banned_until, u.created_at, s.expires_at
+    `SELECT u.id, u.username, u.role, u.color, u.bio, u.signature, u.credits, u.banned_until, u.created_at, s.expires_at
      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`
   )
     .bind(hash)
@@ -107,7 +107,7 @@ export async function getSessionUser(env, request) {
   if (isBanActive(row.banned_until)) return null
   return {
     id: row.id, username: row.username, role: row.role, color: row.color, bio: row.bio,
-    signature: row.signature || '', created_at: row.created_at,
+    signature: row.signature || '', credits: row.credits ?? 0, created_at: row.created_at,
   }
 }
 

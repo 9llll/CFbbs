@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS users (
   -- 封禁：0 = 正常；-1 = 永久封禁；正数 = 解封时间戳（秒）
   banned_until INTEGER NOT NULL DEFAULT 0,
   ban_reason TEXT NOT NULL DEFAULT '',
+  -- 积分（签到 / 发帖 / 回复 / 获赞累计）
+  credits INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   last_seen_at INTEGER
 );
@@ -140,3 +142,57 @@ CREATE INDEX IF NOT EXISTS idx_favorites_thread ON favorites(thread_id);
 CREATE INDEX IF NOT EXISTS idx_follows_followee ON follows(followee_id);
 CREATE INDEX IF NOT EXISTS idx_poll_options_thread ON poll_options(thread_id, sort);
 CREATE INDEX IF NOT EXISTS idx_poll_votes_thread ON poll_votes(thread_id, user_id);
+
+-- 每日签到（day 为北京时间 YYYY-MM-DD；streak 为当日签到后的连续天数）
+CREATE TABLE IF NOT EXISTS checkins (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  streak INTEGER NOT NULL DEFAULT 1,
+  credits INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, day)
+);
+
+-- 积分流水
+CREATE TABLE IF NOT EXISTS credit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  delta INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+-- 站内通知：type = reply（主题被回复）| mention（被 @）| follow（被关注）
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  actor_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  thread_id INTEGER,
+  reply_id INTEGER,
+  content TEXT NOT NULL DEFAULT '',
+  is_read INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+-- 站点设置（键值对）
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL DEFAULT ''
+);
+
+-- 友情链接 / 赞助商
+CREATE TABLE IF NOT EXISTS friend_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  sort INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_checkins_day ON checkins(day);
+CREATE INDEX IF NOT EXISTS idx_credit_logs_user ON credit_logs(user_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_actor ON notifications(actor_id);
+CREATE INDEX IF NOT EXISTS idx_friend_links_sort ON friend_links(sort, id);

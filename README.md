@@ -3,6 +3,7 @@
 一个部署在 **Cloudflare Pages + D1** 上的轻量论坛。前端是无构建的纯静态 SPA，后端是 Pages Functions（单一路由），数据存放在 D1（SQLite）。界面布局参考 [www.3x3.top](https://www.3x3.top/) 的 Fuwari 风格：悬浮圆角导航栏、三栏布局（分区导航 / 主题卡片流 / 个人信息栏）、蓝白配色并支持深色模式。
 
 - 线上地址：<https://cfbbs-ada.pages.dev>
+- 当前版本：**v1.4**（每日签到与积分、通知中心、站点设置与友情链接）
 - 源码仓库：<https://github.com/9llll/CFbbs>
 - Cloudflare Pages 项目：`cfbbs`（生产分支 `main`）
 - D1 数据库：`cfbbs-db`（绑定名 `DB`，区域 APAC）
@@ -12,7 +13,9 @@
 **浏览**
 - 首页主题流：最新 / 热门 / 精华三种排序，分页；支持**卡片视图 / 列表视图**一键切换（偏好保存在浏览器本地）；卡片封面为程序按版块配色生成的渐变图案（可选填写自定义封面 URL）
 - 左侧「社区分区」：4 个分区、13 个版块，带主题数量；支持按分区 / 版块 / 标签筛选
-- 右侧栏：站点资料卡（主题 / 会员 / 回复统计）、快捷入口（最新 / 热门 / 发帖 / 我的）、热门标签（可展开）、主题页显示作者卡 + 热门主题
+- 右侧栏：站点资料卡（主题 / 会员 / 回复统计，读取后台站点设置）、每日签到卡（我的积分 / 连续签到天数 / 一键签到，未登录时提示登录签到）、快捷入口（最新 / 热门 / 发帖 / 我的）、热门标签（可展开）、主题页显示作者卡 + 热门主题
+- 站点公告条（后台配置，留空则不显示，展示在内容区顶部）、页脚友情链接（后台维护，带 `/` 分隔）与自定义版权文案；导航栏品牌名、页面标题后缀、RSS 标题均跟随站点名称
+- 导航栏铃铛入口：登录后显示未读通知数角标（超过 99 显示 `99+`），账号下拉菜单与移动端抽屉同步展示未读与积分
 - 主题详情：Markdown 渲染（标题、列表、表格、引用、代码块 + 复制按钮、图片、链接、@提及、`[hide]…[/hide]` 回复可见区块）、置顶 / 精华 / 锁定标记、浏览量、点赞、收藏、复制链接
 - 回复楼层（#1、#2…）、引用回复、回复点赞、楼主标识、管理员标识、作者签名档
 - **投票帖**：发帖时可附加投票（2–8 个选项，支持单选 / 多选，选项去重、每项 ≤ 40 字）；主题页展示投票卡片、票数进度条与参与人数，登录用户可投票 / 改投 / 覆盖多选（已锁定主题不可投票）；列表项带「投票」标记
@@ -23,6 +26,14 @@
 - 全局搜索（标题 + 正文）、用户主页（资料、主题、最近回复）
 - RSS（`/feed.xml`）、站点地图（`/sitemap.xml`）、`robots.txt`，页面标题随路由变化
 
+**积分与通知（v1.4）**
+- **每日签到**：每日一次（按北京时间自然日），连续签到奖励递增：第 1 天 +2、第 2 天 +3……第 5 天 +6，第 6 天起每次 +7；断签后从 +2 重新开始。重复签到返回 409
+- **积分获取**：发布主题 +5、发表回复 +1、主题 / 回复被他人点赞 +1（取消点赞不扣回，自己给自己点赞不奖励）；每次变动写入积分流水
+- **积分中心**（`/credits`）：当前积分、积分排名、连续签到 / 累计签到天数与一键签到按钮、积分明细（分页，12 条 / 页）、积分排行 Top 10（高亮自己）、积分规则说明
+- **通知中心**（`/notifications`）：站内通知列表（回复 / 提及 / 关注三类，带未读标记与未读高亮）、单条点击即标为已读并跳转到对应主题回复或用户主页、「全部标为已读」、分页；未读数为 0 时导航铃铛角标自动隐藏
+- **通知触发**：回复他人主题 → 通知楼主（`reply`）；回复或发帖正文中 `@用户名` → 通知被提及的用户（`mention`，同一回复中已收到楼主回复通知的人不重复提醒，提及自己不发通知）；关注用户 → 通知被关注者（`follow`）。通知摘要会先将 `[hide]…[/hide]` 区块替换为 `[隐藏内容]`，不会泄露隐藏正文
+- 积分与通知随内容级联清理：删除主题 / 回复时同步删除相关通知；删除用户时清理其积分流水、签到记录与全部相关通知；积分余额与流水在「我的」各处实时同步（`/auth/me`、登录、注册、资料修改均返回 `credits` / `unread` / `checked_in_today` / `checkin_streak`）
+
 **账号与发帖**
 - 注册 / 登录 / 退出，HttpOnly + SameSite=Lax 会话 Cookie（30 天），PBKDF2-SHA256（100000 次迭代）密码哈希
 - 发布主题：选择版块、标题（4–80 字）、正文（Markdown，支持编辑 / 预览切换、插入回复可见区块）、标签（最多 5 个）、可选封面链接、可选投票（单选 / 多选）
@@ -31,11 +42,13 @@
 
 **管理后台（`/admin`，仅管理员）**
 - 顶部导航的账号下拉菜单在管理员登录时会出现「管理后台」入口；未登录访问会跳转登录，普通用户访问返回无权限页面，所有 `/api/admin/*` 接口服务端二次校验角色
-- 独立后台布局：隐藏前台分区与右侧栏，使用专属侧边导航（站点概览 / 主题管理 / 回复管理 / 用户管理，带内容数量）与内容区，移动端自动折叠为横向标签条
+- 独立后台布局：隐藏前台分区与右侧栏，使用专属侧边导航（站点概览 / 主题管理 / 回复管理 / 用户管理 / 站点设置，带内容数量）与内容区，移动端自动折叠为横向标签条
 - **站点概览**：七项实时统计（主题 / 回复 / 用户 / 管理员 / 封禁用户 / 点赞 / 篇均回复，含今日新增，按北京时间）、近 7 天发帖与回复柱状趋势、内容状态卡片（置顶 / 精华 / 锁定 / 零回复，可点击直达对应筛选列表）、最新主题、最新回复与新注册用户
 - **主题管理**：按状态筛选（全部 / 置顶 / 精华 / 锁定 / 零回复，带数量）、按标题或作者搜索、分页；行内可一键置顶 / 加精 / 锁定 / 删除；勾选多篇后可在批量栏批量置顶、加精、锁定（按钮会根据所选主题状态在「置顶 / 取消置顶」等之间切换）或批量删除（级联清理回复、标签与点赞）
 - **回复管理**：全部回复列表（内容摘要、所属主题与楼层、作者、点赞数、时间），支持按回复内容、主题标题或用户名搜索、分页，可跳转原帖或直接删除（删除后自动重排楼层并校正回复数）
-- **用户管理（含小黑屋）**：按状态筛选（全部 / 管理员 / 普通用户 / 已封禁，带数量）、按用户名搜索、分页；可设为管理员 / 取消管理员（不能取消自己的身份，且始终保留至少一名管理员）、重置用户密码（自动生成 10 位随机密码或手动填写，保存后立即清空该用户全部会话）、**封禁 / 解除封禁**（可选 1 / 3 / 7 / 30 天或永久，填写原因；封禁立即清空该用户全部会话，旧会话与登录均被拒绝并返回封禁原因，用户主页显示封禁横幅；不能封禁管理员或自己）、删除用户（同时清理其全部主题、回复、点赞、收藏、关注、投票与会话，并重排受影响主题的回复楼层）
+- **用户管理（含小黑屋）**：按状态筛选（全部 / 管理员 / 普通用户 / 已封禁，带数量）、按用户名搜索、分页；可设为管理员 / 取消管理员（不能取消自己的身份，且始终保留至少一名管理员）、重置用户密码（自动生成 10 位随机密码或手动填写，保存后立即清空该用户全部会话）、**封禁 / 解除封禁**（可选 1 / 3 / 7 / 30 天或永久，填写原因；封禁立即清空该用户全部会话，旧会话与登录均被拒绝并返回封禁原因，用户主页显示封禁横幅；不能封禁管理员或自己）、删除用户（同时清理其全部主题、回复、点赞、收藏、关注、投票、积分流水、签到、通知与会话，并重排受影响主题的回复楼层）
+- **站点设置**（`/admin?tab=settings`，v1.4）：集中配置 6 项站点信息——站点名称（≤ 20 字，必填）、站点标语（≤ 30 字）、站点简介（≤ 60 字，右栏资料卡）、页脚版权（≤ 120 字）、全站公告（≤ 200 字，留空不显示）、SEO 描述（≤ 160 字，写入 `meta description` 与 RSS），带实时字数统计，保存后前台立即生效（导航品牌、标题、公告条、页脚、RSS 同步更新）
+- **友情链接管理**：在站点设置页新增 / 编辑 / 删除页脚友链（名称 ≤ 20 字必填、地址需为 `http(s)://`、描述 ≤ 60 字、排序 0–9999，留空自动排到最后），保存后页脚立即更新
 
 **安全**
 - 所有 SQL 使用参数绑定；LIKE 查询转义通配符
@@ -81,11 +94,12 @@ cfbbs/
 │  └─ robots.txt.js
 ├─ db/
 │  ├─ schema.sql               # 表结构（幂等，可重复执行）
-│  ├─ migrate-v1.3.sql         # 旧库升级到 v1.3 的增量迁移（新增字段与新表）
+│  ├─ migrate-v1.3.sql         # 升级到 v1.3 的增量迁移（投票、回复可见、收藏关注、签名档、封禁）
+│  ├─ migrate-v1.4.sql         # 升级到 v1.4 的增量迁移（积分、签到、通知、站点设置、友情链接）
 │  └─ seed.sql                 # 演示数据（先 DELETE 再 INSERT，可重复执行）
 ├─ scripts/
 │  ├─ gen-seed.mjs             # 生成 db/seed.sql
-│  ├─ smoke-test.mjs           # 接口冒烟测试（197 项）
+│  ├─ smoke-test.mjs           # 接口冒烟测试（271 项）
 │  └─ set-password.mjs         # 重置账号密码
 ├─ wrangler.toml               # Pages 配置 + D1 绑定
 └─ .github/workflows/deploy.yml# 可选：push 即自动部署
@@ -93,7 +107,7 @@ cfbbs/
 
 ## 数据表
 
-`users`（含 `signature`、`banned_until`、`ban_reason`）、`sections`、`boards`、`threads`、`thread_tags`、`replies`、`likes`、`sessions`、`favorites`、`follows`、`polls`、`poll_options`、`poll_votes`，索引与约束见 `db/schema.sql`。
+`users`（含 `signature`、`banned_until`、`ban_reason`、`credits`）、`sections`、`boards`、`threads`、`thread_tags`、`replies`、`likes`、`sessions`、`favorites`、`follows`、`polls`、`poll_options`、`poll_votes`、`checkins`（每日签到，主键 `(user_id, day)` 保证每天一次）、`credit_logs`（积分流水）、`notifications`（站内通知）、`settings`（站点设置键值对）、`friend_links`（友情链接），索引与约束见 `db/schema.sql`。
 
 ## 本地开发
 
@@ -116,8 +130,9 @@ node scripts/smoke-test.mjs
 ## 部署
 
 ```bash
-# 从 v1.2 等旧版本升级：先执行增量迁移（新库可跳过，schema.sql 已包含全部结构）
+# 从旧版本升级：先按顺序执行增量迁移（新库可跳过，schema.sql 已包含全部结构）
 npx wrangler d1 execute cfbbs-db --remote --file=db/migrate-v1.3.sql
+npx wrangler d1 execute cfbbs-db --remote --file=db/migrate-v1.4.sql
 
 # 1. 初始化线上 D1（首次或需要重置数据时执行；会清空并重建演示数据）
 npm run db:remote
@@ -138,25 +153,29 @@ npm run deploy
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/meta` | 分区 / 版块树、站点统计、热门标签 |
+| GET | `/meta` | 分区 / 版块树、站点统计、热门标签、站点设置 `settings`（6 项）与页脚友链 `links` |
 | GET | `/threads` | 主题列表：`page` `sort=latest\|hot\|essence` `board` `section` `tag` `author` `q` `limit` |
-| POST | `/threads` | 发布主题（登录）；可带 `poll: { multi, options[] }` 创建投票（2–8 项） |
+| POST | `/threads` | 发布主题（登录，+5 积分）；可带 `poll: { multi, options[] }` 创建投票（2–8 项）；正文中 `@用户名` 会给被提及者发 `mention` 通知 |
 | GET | `/threads/:id` | 主题详情 + 回复 + 投票 + 收藏状态（浏览量 +1；未解锁时隐藏区块返回占位标记） |
 | PATCH | `/threads/:id` | 置顶 / 加精 / 锁定（管理员） |
 | DELETE | `/threads/:id` | 删除主题（作者或管理员；级联清理回复、投票、收藏等） |
-| POST | `/threads/:id/like` | 点赞 / 取消点赞 |
+| POST | `/threads/:id/like` | 点赞 / 取消点赞（被他人点赞时作者 +1 积分，取消不扣回） |
 | POST | `/threads/:id/favorite` | 收藏 / 取消收藏（登录） |
 | POST | `/threads/:id/vote` | 投票 / 改投：`{ option_ids: [..] }`，提交即替换本人全部投票记录（登录，已锁定主题不可投票） |
-| POST | `/threads/:id/replies` | 发表回复（已锁定主题不可回复） |
-| DELETE | `/replies/:id` | 删除回复（作者或管理员） |
-| POST | `/replies/:id/like` | 回复点赞 / 取消 |
-| GET | `/users/:username` | 用户资料（含签名档、封禁状态、粉丝 / 关注数、关注状态）、主题、最近回复 |
-| POST | `/users/:username/follow` | 关注 / 取消关注（登录） |
+| POST | `/threads/:id/replies` | 发表回复（已锁定主题不可回复，+1 积分；通知楼主并向被 `@` 的用户发 `mention` 通知） |
+| DELETE | `/replies/:id` | 删除回复（作者或管理员；级联删除该回复产生的通知） |
+| POST | `/replies/:id/like` | 回复点赞 / 取消（回复作者 +1 积分，取消不扣回） |
+| GET | `/users/:username` | 用户资料（含签名档、封禁状态、积分、粉丝 / 关注数、关注状态）、主题、最近回复 |
+| POST | `/users/:username/follow` | 关注 / 取消关注（登录；新关注时给被关注者发 `follow` 通知） |
 | GET | `/me/favorites` | 我的收藏列表：`page`（登录） |
+| POST | `/me/checkin` | 每日签到（登录，每个自然日一次）：返回 `{ ok, reward, streak, credits, checked_in_today }`，重复签到 409 |
+| GET | `/me/credits` | 积分中心：`page`；返回 `credits`、`my_rank`、`checkin { checked_today, streak, total_days, next_streak, next_reward }`、`ranking`（Top 10）、`logs { items, page, pages, total, pageSize }`（登录） |
+| GET | `/me/notifications` | 通知中心：`page`；返回 `items`（`type` 为 `reply` / `mention` / `follow`，含 `thread_title`、`actor`、`is_read`）、`unread`、`total`（登录） |
+| POST | `/me/notifications/read` | 标记已读：`{ id }` 单条或 `{ all: true }` 全部，返回 `{ ok, unread }`（登录） |
 | POST | `/auth/register` | 注册（用户名 2–16 位中文 / 字母 / 数字 / 下划线，密码 6–72 位） |
 | POST | `/auth/login` | 登录（被封禁账号返回 403 与封禁原因） |
 | POST | `/auth/logout` | 退出 |
-| GET | `/auth/me` | 当前登录用户 |
+| GET | `/auth/me` | 当前登录用户（含 `credits`、`unread`、`checked_in_today`、`checkin_streak`） |
 | PATCH | `/auth/me` | 修改个人资料：`bio`（≤ 120 字）、`signature`（≤ 80 字），可单独或同时提交 |
 | GET | `/admin/overview` | 管理后台概览：统计、近 7 天趋势、内容状态与最新主题 / 用户 / 回复（管理员） |
 | GET | `/admin/threads` | 后台主题列表：`q`（标题或作者）`filter`（`pinned` / `essence` / `locked` / `zero`）`page`，返回各状态计数（管理员） |
@@ -167,11 +186,16 @@ npm run deploy
 | POST | `/admin/users/:id/ban` | 封禁用户：`{ days, reason }`，`days` 取 0（永久）/ 1–3650，默认 7；`reason` ≤ 80 字；同时清空该用户全部会话（管理员） |
 | POST | `/admin/users/:id/unban` | 解除封禁（管理员） |
 | POST | `/admin/users/:id/password` | 重置用户密码：`{ password }`（6–72 位），同时清空该用户全部会话（管理员） |
-| DELETE | `/admin/users/:id` | 删除用户及其全部内容（管理员） |
+| DELETE | `/admin/users/:id` | 删除用户及其全部内容（含积分流水、签到、通知；管理员） |
+| GET | `/admin/settings` | 获取站点设置与全部友链：`{ settings, links }`（管理员） |
+| PUT | `/admin/settings` | 保存站点设置：`{ settings: { site_name?, site_tagline?, site_summary?, footer_text?, announcement?, site_description? } }`，按字段上限裁剪，未知键忽略，`site_name` 不能为空（管理员） |
+| POST | `/admin/links` | 新增友链：`{ name, url, description?, sort? }`，未传 `sort` 时自动排到最后（管理员） |
+| PATCH | `/admin/links/:id` | 编辑友链（支持部分字段更新；管理员） |
+| DELETE | `/admin/links/:id` | 删除友链（管理员） |
 
 ## 自定义
 
-- **站点名称 / 标语**：搜索 `羡鱼社区`（`public/index.html`、`public/assets/views.js`、`functions/feed.xml.js`）。
+- **站点名称 / 标语 / 简介 / 公告 / 页脚 / SEO 描述与友情链接**：v1.4 起直接在后台「站点设置」中修改，无需改代码；修改后导航品牌、页面标题、公告条、页脚、RSS 与 `meta description` 立即生效（默认值见 `functions/_lib/util.js` 的 `SITE_SETTING_DEFAULTS` 与 `db/seed.sql`）。
 - **配色**：`public/assets/style.css` 顶部 `:root` / `[data-theme='dark']` 中的 oklch 变量（`--primary` 色相默认 250，即参考站的蓝色系）。
 - **版块与内容**：修改 `scripts/gen-seed.mjs` 后执行 `npm run seed:gen`，再执行 `npm run db:remote`（注意：会重置线上数据）。
 - **主题数量默认每页 12 条**，接口 `limit` 上限 24。

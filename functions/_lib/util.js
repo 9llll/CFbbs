@@ -84,6 +84,33 @@ export function escapeXml(value) {
     .replace(/'/g, '&apos;')
 }
 
+export const SITE_SETTING_DEFAULTS = {
+  site_name: '羡鱼社区',
+  site_tagline: '分享 · 交流 · 互助',
+  site_summary: '一个安静的技术交流社区，聊技术、分享资源、记录日常折腾。',
+  site_description: '羡鱼社区是一个围绕技术折腾、资源分享与日常交流的小而美的论坛，涵盖 Cloudflare、Typecho、前端开发、资源分享与互助问答。',
+  footer_text: '© 2026 羡鱼社区. All Rights Reserved.',
+  announcement: '',
+}
+
+// 将 settings 表的行合并到默认值上（只取已知键）
+export function settingsFromRows(rows) {
+  const out = { ...SITE_SETTING_DEFAULTS }
+  for (const r of rows || []) {
+    if (r && Object.prototype.hasOwnProperty.call(SITE_SETTING_DEFAULTS, r.key)) out[r.key] = r.value ?? ''
+  }
+  return out
+}
+
+export async function loadSettings(env) {
+  try {
+    const res = await env.DB.prepare('SELECT key, value FROM settings').all()
+    return settingsFromRows(res.results || [])
+  } catch {
+    return { ...SITE_SETTING_DEFAULTS }
+  }
+}
+
 export function rowToListItem(r) {
   let tags = []
   try {

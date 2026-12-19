@@ -1,5 +1,5 @@
 // RSS 2.0 订阅源：/feed.xml
-import { escapeXml, stripMarkdown } from './_lib/util.js'
+import { escapeXml, stripMarkdown, loadSettings } from './_lib/util.js'
 
 function rfc822(ts) {
   return new Date(ts * 1000).toUTCString()
@@ -7,6 +7,7 @@ function rfc822(ts) {
 
 export async function onRequestGet({ request, env }) {
   const origin = new URL(request.url).origin
+  const site = await loadSettings(env)
   const { results } = await env.DB.prepare(
     `SELECT t.id, t.title, t.content, t.created_at, u.username, s.name AS section_name
      FROM threads t
@@ -34,10 +35,10 @@ export async function onRequestGet({ request, env }) {
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
-    <title>羡鱼社区</title>
+    <title>${escapeXml(site.site_name)}</title>
     <link>${escapeXml(origin)}/</link>
     <atom:link href="${escapeXml(origin)}/feed.xml" rel="self" type="application/rss+xml" />
-    <description>一个围绕技术折腾、资源分享与日常交流的小而美的社区。</description>
+    <description>${escapeXml(site.site_description)}</description>
     <language>zh-CN</language>
     <lastBuildDate>${rfc822(Math.floor(Date.now() / 1000))}</lastBuildDate>
 ${items}

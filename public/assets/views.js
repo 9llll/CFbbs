@@ -8,6 +8,27 @@ import {
 import { renderMarkdown } from './markdown.js'
 import { state, getViewMode } from './store.js'
 
+/* ================================ 站点设置辅助 ================================ */
+
+function siteName() {
+  return state.meta?.settings?.site_name || '羡鱼社区'
+}
+
+function siteSettings() {
+  return state.meta?.settings || {}
+}
+
+function pageTitle(label) {
+  return label ? `${label} - ${siteName()}` : siteName()
+}
+
+// 全站公告条（后台页面不显示）
+export function siteNoticeHtml() {
+  const text = state.meta?.settings?.announcement || ''
+  if (!text) return ''
+  return `<div class="site-notice" role="status">${icon('megaphone', 16)}<span>${escapeHtml(text)}</span></div>`
+}
+
 /* ================================ 公共组件 ================================ */
 
 export function emptyState(iconName, title, desc, actionHtml = '') {
@@ -127,17 +148,58 @@ function pager(page, pages, buildHref) {
 
 function siteProfileCard() {
   const s = state.meta?.stats || { threads: 0, users: 0, replies: 0 }
+  const settings = siteSettings()
+  const name = settings.site_name || '羡鱼社区'
+  const summary = settings.site_summary || '一个安静的技术交流社区，聊技术、分享资源、记录日常折腾。'
   return `<section class="card profile-card">
     <div class="profile-banner"><span class="pb-blob"></span><span class="pb-blob pb-blob-2"></span></div>
     <div class="profile-body">
-      <a class="profile-avatar" href="/" data-link aria-label="羡鱼社区 首页"><span class="brand-mark">${brandMark(34)}</span></a>
-      <div class="profile-name-row"><span class="profile-name">羡鱼社区</span></div>
-      <p class="profile-bio">夫唯不争，故天下莫能与之争。</p>
+      <a class="profile-avatar" href="/" data-link aria-label="${escapeHtml(name)} 首页"><span class="brand-mark">${brandMark(34)}</span></a>
+      <div class="profile-name-row"><span class="profile-name">${escapeHtml(name)}</span></div>
+      <p class="profile-bio">${escapeHtml(summary)}</p>
       <div class="profile-stats">
         <a href="/" data-link><b>${compactNumber(s.threads)}</b><span>主题</span></a>
         <span><b>${compactNumber(s.users)}</b><span>会员</span></span>
         <span><b>${compactNumber(s.replies)}</b><span>回复</span></span>
       </div>
+    </div>
+  </section>`
+}
+
+// 每日签到卡片（首页右侧栏）：状态取自 state.user（由 /auth/me、登录与签到接口返回）
+function checkinCard() {
+  const u = state.user
+  if (!u) {
+    return `<section class="card checkin-card" id="checkin-card">
+      <div class="card-head">
+        <span class="head-icon">${icon('calendar-check', 15)}</span>
+        <h3 class="head-title">每日签到</h3>
+      </div>
+      <div class="checkin-body">
+        <p class="checkin-guest">登录后每日签到即可领取积分，连续签到奖励更高。</p>
+        <a class="btn btn-primary btn-sm btn-block" href="/login?next=%2Fcredits" data-link>${icon('user', 14)}登录签到</a>
+      </div>
+    </section>`
+  }
+  const checked = !!u.checked_in_today
+  const streak = u.checkin_streak || 0
+  const nextStreak = checked ? streak : streak > 0 ? streak + 1 : 1
+  const reward = 2 + Math.min(Math.max(nextStreak - 1, 0), 5)
+  return `<section class="card checkin-card" id="checkin-card">
+    <div class="card-head">
+      <span class="head-icon">${icon('calendar-check', 15)}</span>
+      <h3 class="head-title">每日签到</h3>
+      <span class="head-meta">连续 ${streak} 天</span>
+    </div>
+    <div class="checkin-body">
+      <div class="checkin-stats">
+        <div class="checkin-stat"><b>${compactNumber(u.credits || 0)}</b><span>我的积分</span></div>
+        <div class="checkin-stat"><b>${streak}</b><span>连续签到</span></div>
+      </div>
+      <button class="btn btn-primary btn-sm btn-block checkin-btn${checked ? ' done' : ''}" type="button" data-action="checkin"${checked ? ' disabled' : ''}>
+        ${checked ? `${icon('circle-check', 14)}今日已签到` : `${icon('gift', 14)}签到领 ${reward} 积分`}
+      </button>
+      <a class="checkin-more" href="/credits" data-link>积分规则与排行 ${icon('chevron-right', 12)}</a>
     </div>
   </section>`
 }
@@ -236,7 +298,7 @@ export function renderRightRail(rail) {
   if (rail.kind === 'thread') {
     return authorCard(rail.author) + hotThreadsCard(rail.hot) + hotTagsCard()
   }
-  return siteProfileCard() + quickLinksCard() + hotTagsCard()
+  return siteProfileCard() + checkinCard() + quickLinksCard() + hotTagsCard()
 }
 
 /* ================================ 首页 / 列表 ================================ */
@@ -338,7 +400,7 @@ export async function renderHome({ query }) {
   </section>`
 
   const docTitle = tag ? `#${tag}` : title
-  return { title: `${docTitle} - 羡鱼社区`, html, rail: { kind: 'home' } }
+  return { title: pageTitle(docTitle), html, rail: { kind: 'home' } }
 }
 
 /* ================================ 主题详情 ================================ */
@@ -553,7 +615,7 @@ export async function renderThread({ id }) {
   </section>`
 
   return {
-    title: `${t.title} - 羡鱼社区`,
+    title: pageTitle(t.title),
     html,
     rail: { kind: 'thread', author: t.author, hot: hot.items || [] },
   }
@@ -644,7 +706,7 @@ export function renderCompose({ query }) {
     </form>
   </section>`
 
-  return { title: '发布主题 - 羡鱼社区', html, rail: { kind: 'home' } }
+  return { title: pageTitle('发布主题'), html, rail: { kind: 'home' } }
 }
 
 /* ================================ 登录 / 注册 ================================ */
@@ -660,7 +722,7 @@ export function renderAuth({ mode = 'login', query }) {
       <div class="auth-banner">
         <span class="pb-blob"></span><span class="pb-blob pb-blob-2"></span>
         <div class="auth-logo">${brandMark(32)}</div>
-        <h1>${isRegister ? '加入羡鱼社区' : '欢迎回来'}</h1>
+        <h1>${isRegister ? `加入${siteName()}` : '欢迎回来'}</h1>
         <p>${isRegister ? '注册一个账号，开始分享与讨论' : '登录后即可发帖、回复和点赞'}</p>
       </div>
       <div class="auth-tabs" role="tablist">
@@ -695,7 +757,7 @@ export function renderAuth({ mode = 'login', query }) {
     </section>
   </div>`
 
-  return { title: `${isRegister ? '注册' : '登录'} - 羡鱼社区`, html, rail: { kind: 'home' } }
+  return { title: pageTitle(isRegister ? '注册' : '登录'), html, rail: { kind: 'home' } }
 }
 
 /* ================================ 搜索 ================================ */
@@ -736,7 +798,7 @@ export async function renderSearch({ query }) {
   </section>
   ${resultHtml}`
 
-  return { title: q ? `搜索：${q} - 羡鱼社区` : '搜索 - 羡鱼社区', html, rail: { kind: 'home' } }
+  return { title: pageTitle(q ? `搜索：${q}` : '搜索'), html, rail: { kind: 'home' } }
 }
 
 /* ================================ 用户主页 ================================ */
@@ -795,6 +857,7 @@ export async function renderUser({ username }) {
           <span><b>${compactNumber(stats.likes)}</b>获赞</span>
           <span><b class="js-follower-count">${stats.followers ?? 0}</b>粉丝</span>
           <span><b>${stats.following ?? 0}</b>关注</span>
+          <span><b>${compactNumber(u.credits || 0)}</b>积分</span>
         </div>
       </div>
     </div>
@@ -820,7 +883,7 @@ export async function renderUser({ username }) {
     ${repliesHtml}
   </section>`
 
-  return { title: `${u.username} 的主页 - 羡鱼社区`, html, rail: { kind: 'home' } }
+  return { title: pageTitle(`${u.username} 的主页`), html, rail: { kind: 'home' } }
 }
 
 /* ================================ 我的收藏 / 个人设置 ================================ */
@@ -846,7 +909,7 @@ export async function renderFavorites({ query }) {
     ${grid}
     ${pager(data.page, data.pages, (p) => buildQuery('/favorites', { page: p > 1 ? p : '' }))}
   </section>`
-  return { title: '我的收藏 - 羡鱼社区', html, rail: { kind: 'home' } }
+  return { title: pageTitle('我的收藏'), html, rail: { kind: 'home' } }
 }
 
 export function renderSettings() {
@@ -888,7 +951,153 @@ export function renderSettings() {
       </div>
     </form>
   </section>`
-  return { title: '个人设置 - 羡鱼社区', html, rail: { kind: 'home' } }
+  return { title: pageTitle('个人设置'), html, rail: { kind: 'home' } }
+}
+
+/* ================================ 积分中心 / 通知中心 ================================ */
+
+export async function renderCredits({ query }) {
+  const page = parseInt(query.get('page') || '1', 10) || 1
+  const data = await api('/me/credits?page=' + page)
+  const ck = data.checkin
+  const checked = !!ck.checked_today
+  const streak = ck.streak || 0
+  const nextStreak = ck.next_streak ?? (checked ? streak : streak + 1)
+  const nextReward = ck.next_reward ?? 2 + Math.min(Math.max(nextStreak - 1, 0), 5)
+
+  const rankRows = data.ranking
+    .map(
+      (r) => `<div class="credit-rank-row${r.is_me ? ' me' : ''}">
+        <span class="credit-rank-num${r.rank <= 3 ? ' top' : ''}">${r.rank}</span>
+        ${avatarHtml(r, 26)}
+        <a class="credit-rank-name" href="/u/${encodeURIComponent(r.username)}" data-link>${escapeHtml(r.username)}</a>
+        ${roleBadge(r.role)}
+        <b class="credit-rank-score">${compactNumber(r.credits)}</b>
+      </div>`
+    )
+    .join('')
+
+  const logRows = data.logs.items.length
+    ? data.logs.items
+        .map(
+          (l) => `<div class="credit-log-row">
+            <span class="credit-log-icon">${icon('coins', 15)}</span>
+            <div class="credit-log-main">
+              <b>${escapeHtml(l.reason)}</b>
+              <time>${fmtDateTime(l.created_at)}</time>
+            </div>
+            <b class="credit-log-delta">+${l.delta}</b>
+          </div>`
+        )
+        .join('')
+    : emptyState('coins', '还没有积分记录', '签到、发帖、回复或获得点赞都会产生积分流水。')
+
+  const html = `<section class="card credits-hero">
+    <div class="credits-hero-main">
+      <span class="credits-hero-icon">${icon('coins', 26)}</span>
+      <div class="credits-hero-text">
+        <span class="credits-hero-label">我的积分</span>
+        <b class="credits-hero-num">${compactNumber(data.credits)}</b>
+        <span class="credits-hero-sub"><span>当前排名第 ${data.my_rank} 位</span><i class="sep">·</i><span>连续签到 ${streak} 天</span><i class="sep">·</i><span>累计签到 ${ck.total_days} 天</span></span>
+      </div>
+    </div>
+    <div class="credits-hero-action">
+      <button class="btn btn-primary checkin-btn${checked ? ' done' : ''}" type="button" data-action="checkin"${checked ? ' disabled' : ''}>
+        ${checked ? `${icon('circle-check', 16)}今日已签到` : `${icon('gift', 16)}签到领 ${nextReward} 积分`}
+      </button>
+      <span class="credits-hero-hint">${checked ? `已连续签到 ${streak} 天，明天再来` : `今天是连续签到第 ${nextStreak} 天`}</span>
+    </div>
+  </section>
+  <div class="credits-grid">
+    <section class="card credits-card">
+      <div class="card-head">
+        <span class="head-icon">${icon('coins', 16)}</span>
+        <h1 class="head-title">积分明细</h1>
+        <span class="head-meta">共 ${data.logs.total} 条 · 第 ${data.logs.page}/${data.logs.pages} 页</span>
+      </div>
+      <div class="credit-logs">${logRows}</div>
+      ${pager(data.logs.page, data.logs.pages, (p) => buildQuery('/credits', { page: p > 1 ? p : '' }))}
+    </section>
+    <div class="credits-side">
+      <section class="card credits-card">
+        <div class="card-head">
+          <span class="head-icon">${icon('trophy', 16)}</span>
+          <h2 class="head-title">积分排行</h2>
+          <span class="head-meta">Top 10</span>
+        </div>
+        <div class="credit-ranks">${rankRows}</div>
+      </section>
+      <section class="card credits-card credit-rules">
+        <div class="card-head">
+          <span class="head-icon">${icon('info', 16)}</span>
+          <h2 class="head-title">积分规则</h2>
+        </div>
+        <ul class="rule-list">
+          <li>${icon('calendar-check', 14)}<span>每日签到 +2 分，连续签到每天多 +1，最高 +5（连续 6 天起每次 7 分）</span></li>
+          <li>${icon('pen-line', 14)}<span>发布主题 +5 分</span></li>
+          <li>${icon('message-circle', 14)}<span>发表回复 +1 分</span></li>
+          <li>${icon('thumbs-up', 14)}<span>主题或回复被点赞 +1 分（取消点赞不扣分，给自己的内容点赞不重复奖励）</span></li>
+        </ul>
+      </section>
+    </div>
+  </div>`
+  return { title: pageTitle('积分中心'), html, rail: { kind: 'home' } }
+}
+
+const NOTICE_TYPE_META = {
+  reply: { label: '回复', icon: 'message-circle', color: '#3b82f6' },
+  mention: { label: '提及', icon: 'at-sign', color: '#8b5cf6' },
+  follow: { label: '关注', icon: 'user-plus', color: '#10b981' },
+}
+
+export async function renderNotifications({ query }) {
+  const page = parseInt(query.get('page') || '1', 10) || 1
+  const data = await api('/me/notifications?page=' + page)
+  const items = data.items
+    .map((n) => {
+      const meta = NOTICE_TYPE_META[n.type] || NOTICE_TYPE_META.reply
+      const actor = n.actor || { username: '已注销用户', color: '#94a3b8', role: 'user' }
+      const href =
+        n.type === 'follow'
+          ? `/u/${encodeURIComponent(actor.username)}`
+          : n.thread_id
+            ? `/t/${n.thread_id}${n.reply_id ? `#reply-${n.reply_id}` : ''}`
+            : '/notifications'
+      let text
+      if (n.type === 'follow') text = `<b>${escapeHtml(actor.username)}</b> 关注了你`
+      else if (n.type === 'mention')
+        text = `<b>${escapeHtml(actor.username)}</b> 在《${escapeHtml(n.thread_title || '已删除的主题')}》中 @ 了你`
+      else text = `<b>${escapeHtml(actor.username)}</b> 回复了你的主题《${escapeHtml(n.thread_title || '已删除的主题')}》`
+      return `<button class="notice-main${n.is_read ? '' : ' unread'}" type="button" data-action="notice-open" data-id="${n.id}" data-href="${href}">
+        <span class="notice-avatar">${avatarHtml(actor, 34)}</span>
+        <span class="notice-body">
+          <span class="notice-text">${text}</span>
+          ${n.content ? `<span class="notice-snippet">${escapeHtml(n.content)}</span>` : ''}
+          <span class="notice-time">
+            <span class="notice-kind" style="--kind:${meta.color}">${icon(meta.icon, 11)}${meta.label}</span>
+            ${timeAgo(n.created_at)} · ${fmtDateTime(n.created_at)}
+          </span>
+        </span>
+        ${n.is_read ? '' : '<span class="notice-dot" aria-label="未读"></span>'}
+      </button>`
+    })
+    .join('')
+
+  const html = `<section class="card notices-card">
+    <div class="card-head">
+      <span class="head-icon">${icon('bell', 16)}</span>
+      <h1 class="head-title">通知中心</h1>
+      <span class="head-meta">${data.unread > 0 ? `${data.unread} 条未读` : '全部已读'} · 共 ${data.total} 条</span>
+      ${data.unread > 0 ? `<button class="btn btn-soft btn-sm notif-read-all" type="button" data-action="notice-read-all">${icon('check', 14)}全部标为已读</button>` : ''}
+    </div>
+    ${
+      items
+        ? `<div class="notice-list">${items}</div>`
+        : emptyState('bell', '还没有通知', '当有人回复你的主题、在帖子里 @ 你或关注你时，会在这里提醒你。', `<a class="btn btn-primary btn-sm" href="/" data-link>${icon('home', 14)}去逛逛</a>`)
+    }
+    ${pager(data.page, data.pages, (p) => buildQuery('/notifications', { page: p > 1 ? p : '' }))}
+  </section>`
+  return { title: pageTitle('通知中心'), html, rail: { kind: 'home' } }
 }
 
 /* ================================ 管理后台 ================================ */
@@ -898,6 +1107,7 @@ const ADMIN_TABS = [
   { key: 'threads', label: '主题管理', icon: 'message-square', href: '/admin?tab=threads' },
   { key: 'replies', label: '回复管理', icon: 'message-circle', href: '/admin?tab=replies' },
   { key: 'users', label: '用户管理', icon: 'users', href: '/admin?tab=users' },
+  { key: 'settings', label: '站点设置', icon: 'settings', href: '/admin?tab=settings' },
 ]
 
 const WEEKDAYS_CN = ['日', '一', '二', '三', '四', '五', '六']
@@ -923,7 +1133,9 @@ function adminShell(tab, head, bodyHtml) {
   const s = state.meta?.stats || {}
   const navCounts = { threads: s.threads, replies: s.replies, users: s.users }
   const items = ADMIN_TABS.map((t) => {
-    const badge = t.key === 'overview' ? '' : `<span class="adm-nav-count">${compactNumber(navCounts[t.key] ?? 0)}</span>`
+    const badge = ['threads', 'replies', 'users'].includes(t.key)
+      ? `<span class="adm-nav-count">${compactNumber(navCounts[t.key] ?? 0)}</span>`
+      : ''
     return `<a class="adm-nav-item${t.key === tab ? ' active' : ''}" href="${t.href}" data-link${t.key === tab ? ' aria-current="page"' : ''}>${icon(t.icon, 16)}<span class="adm-nav-label">${t.label}</span>${badge}</a>`
   }).join('')
   const u = state.user
@@ -931,7 +1143,7 @@ function adminShell(tab, head, bodyHtml) {
     <aside class="adm-side">
       <div class="adm-side-brand">
         <span class="adm-side-logo">${icon('shield', 18)}</span>
-        <div class="adm-side-brand-text"><b>管理后台</b><span>羡鱼社区 · 控制台</span></div>
+        <div class="adm-side-brand-text"><b>管理后台</b><span>${escapeHtml(siteName())} · 控制台</span></div>
       </div>
       <nav class="adm-nav" aria-label="后台导航">
         <span class="adm-nav-title">管理模块</span>
@@ -967,7 +1179,7 @@ export function renderAdminForbidden() {
       `<div class="nf-actions"><a class="btn btn-primary btn-sm" href="/" data-link>${icon('home', 14)}返回首页</a><a class="btn btn-soft btn-sm" href="/login?next=%2Fadmin" data-link>${icon('user', 14)}切换账号</a></div>`
     )}
   </section>`
-  return { title: '无权访问 - 羡鱼社区', html, rail: { kind: 'home' } }
+  return { title: pageTitle('无权访问'), html, rail: { kind: 'home' } }
 }
 
 function statTile(t) {
@@ -1430,6 +1642,101 @@ async function renderAdminUsers(query) {
   return { head, body }
 }
 
+async function renderAdminSettings() {
+  const data = await api('/admin/settings')
+  const s = data.settings || {}
+  const links = data.links || []
+
+  const textFields = [
+    { key: 'site_name', label: '站点名称', max: 20, hint: '显示在导航栏与页面标题' },
+    { key: 'site_tagline', label: '站点标语', max: 30, hint: '用于首页默认标题后缀' },
+    { key: 'site_summary', label: '站点简介', max: 60, hint: '右侧站点资料卡里的一句话介绍' },
+    { key: 'footer_text', label: '页脚版权', max: 120, hint: '页脚最后一行文字' },
+  ]
+  const areaFields = [
+    { key: 'announcement', label: '全站公告', max: 200, rows: 2, hint: '最多 200 字 · 留空则不显示，会展示在除后台外所有页面顶部' },
+    { key: 'site_description', label: 'SEO 描述', max: 160, rows: 2, hint: '最多 160 字 · 写入页面 meta description 与 RSS' },
+  ]
+
+  const inputHtml = textFields
+    .map(
+      (f) => `<label class="field">
+        <span class="field-label">${f.label} <em>最多 ${f.max} 字 · ${f.hint}</em></span>
+        <div class="input-counter">
+          <input name="${f.key}" type="text" maxlength="${f.max}" value="${escapeHtml(s[f.key] || '')}" data-counter="${f.key}" autocomplete="off">
+          <span class="counter" id="count-${f.key}">${(s[f.key] || '').length}/${f.max}</span>
+        </div>
+      </label>`
+    )
+    .join('')
+
+  const areaHtml = areaFields
+    .map(
+      (f) => `<label class="field">
+        <span class="field-label">${f.label} <em>${f.hint}</em></span>
+        <div class="textarea-counter">
+          <textarea name="${f.key}" rows="${f.rows}" maxlength="${f.max}" data-counter="${f.key}">${escapeHtml(s[f.key] || '')}</textarea>
+          <span class="counter" id="count-${f.key}">${(s[f.key] || '').length}/${f.max}</span>
+        </div>
+      </label>`
+    )
+    .join('')
+
+  const linkRows = links
+    .map(
+      (l) => `<div class="adm-link-row">
+        <div class="adm-link-main">
+          <b>${escapeHtml(l.name)}</b>
+          <a href="${escapeHtml(l.url)}" target="_blank" rel="noopener">${escapeHtml(l.url)}</a>
+          ${l.description ? `<span class="adm-link-desc">${escapeHtml(l.description)}</span>` : ''}
+        </div>
+        <span class="adm-link-sort">排序 ${l.sort}</span>
+        <div class="adm-actions">
+          <button class="mini-btn" type="button" data-action="admin-link-edit" data-id="${l.id}" data-name="${escapeHtml(l.name)}" data-url="${escapeHtml(l.url)}" data-description="${escapeHtml(l.description || '')}" data-sort="${l.sort}">${icon('pencil', 13)}<span>编辑</span></button>
+          <button class="mini-btn danger" type="button" data-action="admin-link-delete" data-id="${l.id}" data-name="${escapeHtml(l.name)}">${icon('trash', 13)}<span>删除</span></button>
+        </div>
+      </div>`
+    )
+    .join('')
+
+  const head = {
+    title: '站点设置',
+    sub: '修改站点名称、公告、页脚与友情链接，保存后立即在前台生效',
+  }
+
+  const body = `<section class="card settings-card adm-settings-card">
+    <div class="card-head">
+      <span class="head-icon">${icon('settings', 16)}</span>
+      <h2 class="head-title">基础信息</h2>
+      <span class="head-meta">所有访客可见</span>
+    </div>
+    <form class="settings-form" id="admin-settings-form" novalidate>
+      <div class="adm-settings-grid">${inputHtml}</div>
+      ${areaHtml}
+      <p class="form-error" id="admin-settings-error" role="alert" hidden></p>
+      <div class="compose-actions">
+        <button class="btn btn-primary" type="submit" id="admin-settings-submit">${icon('check', 15)}保存站点设置</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card feed adm-links-card">
+    <div class="card-head">
+      <span class="head-icon">${icon('link', 16)}</span>
+      <h2 class="head-title">友情链接</h2>
+      <span class="head-meta">共 ${links.length} 个 · 展示在首页页脚</span>
+      <button class="btn btn-primary btn-sm" type="button" data-action="admin-link-new">${icon('plus', 14)}添加友链</button>
+    </div>
+    ${
+      links.length
+        ? `<div class="adm-link-list">${linkRows}</div>`
+        : emptyState('link', '还没有友情链接', '添加友链后会展示在网站页脚，可随时编辑或删除。')
+    }
+  </section>`
+
+  return { head, body }
+}
+
 export async function renderAdmin({ query }) {
   if (!state.user || state.user.role !== 'admin') return renderAdminForbidden()
   const tabParam = query?.get('tab') || 'overview'
@@ -1438,9 +1745,10 @@ export async function renderAdmin({ query }) {
   if (tab === 'threads') view = await renderAdminThreads(query)
   else if (tab === 'replies') view = await renderAdminReplies(query)
   else if (tab === 'users') view = await renderAdminUsers(query)
+  else if (tab === 'settings') view = await renderAdminSettings()
   else view = await renderAdminOverview()
   const label = (ADMIN_TABS.find((t) => t.key === tab) || ADMIN_TABS[0]).label
-  return { title: `${label} · 管理后台 - 羡鱼社区`, html: adminShell(tab, view.head, view.body), rail: { kind: 'home' }, layout: 'admin' }
+  return { title: pageTitle(`${label} · 管理后台`), html: adminShell(tab, view.head, view.body), rail: { kind: 'home' }, layout: 'admin' }
 }
 
 /* ================================ 404 ================================ */
@@ -1454,12 +1762,12 @@ export function renderNotFound(message = '') {
       `<div class="nf-actions"><a class="btn btn-primary btn-sm" href="/" data-link>${icon('home', 14)}返回首页</a><a class="btn btn-soft btn-sm" href="/search" data-link>${icon('search', 14)}搜索内容</a></div>`
     )}
   </section>`
-  return { title: '页面不存在 - 羡鱼社区', html, rail: { kind: 'home' } }
+  return { title: pageTitle('页面不存在'), html, rail: { kind: 'home' } }
 }
 
 export function renderErrorView(message) {
   const html = `<section class="card notfound">
     ${emptyState('alert', '加载失败', message || '服务暂时不可用，请稍后再试。', `<button class="btn btn-primary btn-sm" type="button" data-action="reload">${icon('zap', 14)}重新加载</button>`)}
   </section>`
-  return { title: '加载失败 - 羡鱼社区', html, rail: { kind: 'home' } }
+  return { title: pageTitle('加载失败'), html, rail: { kind: 'home' } }
 }

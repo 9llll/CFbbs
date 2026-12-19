@@ -644,6 +644,302 @@ section('管理后台 / 封禁（小黑屋）')
   check('清理后投票主题恢复 8 人参与', pollRestored.data.thread.poll.total_voters === 8 && pollRestored.data.thread.poll.total_votes === 8)
 }
 
+/* ---------------- v1.4 签到 / 积分 / 通知 / 站点设置 ---------------- */
+section('站点设置与友情链接 / 公开读取')
+{
+  const meta = await req('/api/meta')
+  const st = meta.data.settings || {}
+  check('meta 返回站点设置（默认 6 项）', st.site_name === '羡鱼社区' && st.site_tagline === '分享 · 交流 · 互助' && st.site_summary.includes('技术交流社区') && st.site_description.length > 20 && st.footer_text === '© 2026 羡鱼社区. All Rights Reserved.' && st.announcement.includes('欢迎来到羡鱼社区'), JSON.stringify(st))
+  check('meta 返回 3 条友情链接且字段完整', Array.isArray(meta.data.links) && meta.data.links.length === 3 && meta.data.links[0].name === '3x3 资源站' && meta.data.links[0].url === 'https://www.3x3.top/' && meta.data.links.every((l) => l.id > 0 && typeof l.description === 'string'))
+  const feed = await req('/feed.xml')
+  check('feed.xml 使用站点名称与描述', String(feed.data).includes('<title>羡鱼社区</title>') && String(feed.data).includes('<description>羡鱼社区是一个围绕技术折腾'))
+}
+
+section('签到与积分')
+const testUserE = `测试戊${stamp}`
+const testUserF = `测试己${stamp}`
+let cookieE = ''
+let cookieF = ''
+let idE = 0
+let idF = 0
+let notifF = 0
+let replyId1 = 0
+let tidE = 0
+{
+  const noAuth = await Promise.all([
+    req('/api/me/checkin', { method: 'POST' }),
+    req('/api/me/credits'),
+    req('/api/me/notifications'),
+    req('/api/me/notifications/read', { method: 'POST', body: { all: true } }),
+  ])
+  check('未登录访问签到 / 积分 / 通知 / 已读 均 401', noAuth.every((r) => r.status === 401))
+
+  const regE = await req('/api/auth/register', { method: 'POST', body: { username: testUserE, password: testPass } })
+  check('注册签到测试用户成功（初始 0 积分）', regE.status === 201 && regE.data.user.credits === 0 && regE.data.user.unread === 0 && regE.data.user.checked_in_today === false && regE.data.user.checkin_streak === 0)
+  cookieE = regE.cookie
+  idE = regE.data.user.id
+
+  const ck1 = await req('/api/me/checkin', { method: 'POST', cookie: cookieE })
+  check('首次签到成功：+2 分，连续 1 天', ck1.status === 200 && ck1.data.ok === true && ck1.data.reward === 2 && ck1.data.streak === 1 && ck1.data.credits === 2 && ck1.data.checked_in_today === true)
+  const ck2 = await req('/api/me/checkin', { method: 'POST', cookie: cookieE })
+  check('重复签到被拒绝 409', ck2.status === 409 && String(ck2.data.error).includes('已经签到'))
+  const meE = await req('/api/auth/me', { cookie: cookieE })
+  check('me 同步签到状态', meE.data.user.credits === 2 && meE.data.user.checked_in_today === true && meE.data.user.checkin_streak === 1 && meE.data.user.unread === 0)
+
+  let rankE = 0
+  const cr = await req('/api/me/credits', { cookie: cookieE })
+  rankE = cr.data.my_rank
+  check(
+    '积分中心：余额 / 排名 / 签到状态正确',
+    cr.status === 200 && cr.data.credits === 2 && rankE > 10 && cr.data.ranking.every((r) => r.credits > 2) && cr.data.checkin.checked_today === true && cr.data.checkin.streak === 1 && cr.data.checkin.total_days === 1,
+    JSON.stringify({ c: cr.data.credits, r: rankE, ck: cr.data.checkin })
+  )
+  check('积分排行 Top10 与种子一致且不含测试用户', cr.data.ranking.length === 10 && cr.data.ranking[0].username === '阿澈' && cr.data.ranking[0].credits === 92 && cr.data.ranking[0].rank === 1 && cr.data.ranking.every((r) => r.is_me === false))
+  check('签到流水 +2 且原因正确', cr.data.logs.total === 1 && cr.data.logs.items[0].delta === 2 && cr.data.logs.items[0].reason === '每日签到（连续 1 天）')
+
+  const regF = await req('/api/auth/register', { method: 'POST', body: { username: testUserF, password: testPass } })
+  check('注册第二个测试用户成功', regF.status === 201 && regF.data.user.credits === 0)
+  cookieF = regF.cookie
+  idF = regF.data.user.id
+  const ckF = await req('/api/me/checkin', { method: 'POST', cookie: cookieF })
+  const crF = await req('/api/me/credits', { cookie: cookieF })
+  check('第二个用户签到 +2 且排名靠后', ckF.status === 200 && ckF.data.credits === 2 && crF.data.my_rank === rankE + 1 && crF.data.checkin.total_days === 1, JSON.stringify({ r: crF.data.my_rank, rankE }))
+}
+
+section('发帖 / 回复 / 提及通知与积分')
+{
+  const threadTitle = '【冒烟测试】积分与通知测试主题'
+  const created = await req('/api/threads', {
+    method: 'POST',
+    cookie: cookieE,
+    body: { board: 'chat', title: threadTitle, content: `@${testUserF} 来看一下这篇测试主题。 @${testUserE} 自言自语。\n[hide]机密内容XYZ[/hide]\n结束。` },
+  })
+  check('发帖成功（正文含 @ 与隐藏内容）', created.status === 201 && created.data.id > 0)
+  tidE = created.data.id
+
+  const crE1 = await req('/api/me/credits', { cookie: cookieE })
+  check('发布主题 +5 积分并入流水', crE1.data.credits === 7 && crE1.data.logs.total === 2 && crE1.data.logs.items[0].delta === 5 && crE1.data.logs.items[0].reason === '发布主题')
+  const meE1 = await req('/api/auth/me', { cookie: cookieE })
+  check('提及自己不产生通知', meE1.data.user.unread === 0)
+
+  const nf1 = await req('/api/me/notifications', { cookie: cookieF })
+  const itemF = nf1.data.items?.[0]
+  check(
+    '被 @ 的用户收到 mention 通知且隐藏内容不泄露',
+    nf1.status === 200 && nf1.data.total === 1 && nf1.data.unread === 1 && itemF.type === 'mention' && itemF.actor.username === testUserE && itemF.thread_id === tidE && itemF.reply_id === null && itemF.thread_title === threadTitle && itemF.is_read === false,
+    JSON.stringify(itemF)
+  )
+  check('通知摘要掩码隐藏内容', itemF.content.includes('隐藏内容') && itemF.content.includes('@' + testUserF) && !itemF.content.includes('XYZ') && !itemF.content.includes('机密内容'), itemF.content)
+  notifF = itemF.id
+
+  const stealRead = await req('/api/me/notifications/read', { method: 'POST', cookie: cookieE, body: { id: notifF } })
+  check('不能将他人的通知标为已读 404', stealRead.status === 404)
+  const fRead = await req('/api/me/notifications/read', { method: 'POST', cookie: cookieF, body: { id: notifF } })
+  check('单条标为已读：未读数归零', fRead.status === 200 && fRead.data.ok === true && fRead.data.unread === 0)
+  const nf2 = await req('/api/me/notifications', { cookie: cookieF })
+  check('已读通知仍在列表中且 is_read 为 true', nf2.data.total === 1 && nf2.data.unread === 0 && nf2.data.items[0].is_read === true)
+
+  // 回复楼主：楼主只收到 1 条 reply 通知（@ 不重复提醒同一人）
+  const r1 = await req(`/api/threads/${tidE}/replies`, { method: 'POST', cookie: cookieF, body: { content: `收到 @${testUserE} 已经查看。` } })
+  check('回复主题成功', r1.status === 201)
+  replyId1 = r1.data.reply.id
+  const crF1 = await req('/api/me/credits', { cookie: cookieF })
+  check('发表回复 +1 积分并入流水', crF1.data.credits === 3 && crF1.data.logs.total === 2 && crF1.data.logs.items[0].delta === 1 && crF1.data.logs.items[0].reason === '发表回复')
+  const ne1 = await req('/api/me/notifications', { cookie: cookieE })
+  const replyItem = ne1.data.items?.[0]
+  check(
+    '楼主收到 reply 通知且 @ 提醒去重',
+    ne1.data.total === 1 && ne1.data.unread === 1 && replyItem.type === 'reply' && replyItem.actor.username === testUserF && replyItem.thread_id === tidE && replyItem.reply_id === replyId1 && replyItem.is_read === false,
+    JSON.stringify({ total: ne1.data.total, unread: ne1.data.unread, t: replyItem?.type })
+  )
+
+  // 在他人主题下回复并 @ 测试用户 E → E 收到 mention 通知；删除回复后通知被级联清理
+  const r2 = await req('/api/threads/2/replies', { method: 'POST', cookie: cookieF, body: { content: `@${testUserE} 顺便看看主题 2 的讨论。` } })
+  check('在种子主题下回复并 @ 成功', r2.status === 201)
+  const crF2 = await req('/api/me/credits', { cookie: cookieF })
+  check('第二条回复再 +1 积分', crF2.data.credits === 4 && crF2.data.logs.total === 3)
+  const ne2 = await req('/api/me/notifications', { cookie: cookieE })
+  check(
+    '回复中的 @ 生成 mention 通知（带主题标题）',
+    ne2.data.total === 2 && ne2.data.unread === 2 && ne2.data.items[0].type === 'mention' && ne2.data.items[0].thread_id === 2 && ne2.data.items[0].thread_title.length > 0 && ne2.data.items[0].reply_id === r2.data.reply.id && ne2.data.items[0].content.includes('@' + testUserE),
+    JSON.stringify(ne2.data.items?.[0])
+  )
+  const delR2 = await req(`/api/replies/${r2.data.reply.id}`, { method: 'DELETE', cookie: cookieF })
+  const ne3 = await req('/api/me/notifications', { cookie: cookieE })
+  const crF3 = await req('/api/me/credits', { cookie: cookieF })
+  check('删除回复后对应通知被清理且积分不扣回', delR2.status === 200 && ne3.data.total === 1 && ne3.data.unread === 1 && crF3.data.credits === 4 && crF3.data.logs.total === 3, JSON.stringify({ t: ne3.data.total, c: crF3.data.credits }))
+
+  // 单条已读 / 全部已读 / 参数校验
+  const readBad = await req('/api/me/notifications/read', { method: 'POST', cookie: cookieE, body: {} })
+  check('已读接口缺少 id 被拒绝 400', readBad.status === 400)
+  const read404 = await req('/api/me/notifications/read', { method: 'POST', cookie: cookieE, body: { id: 999999 } })
+  check('已读不存在的通知 404', read404.status === 404)
+  const readOne = await req('/api/me/notifications/read', { method: 'POST', cookie: cookieE, body: { id: replyItem.id } })
+  check('单条标为已读：未读数归零', readOne.status === 200 && readOne.data.unread === 0)
+  const readAgain = await req('/api/me/notifications/read', { method: 'POST', cookie: cookieE, body: { id: replyItem.id } })
+  check('重复标记同一条通知保持幂等', readAgain.status === 200 && readAgain.data.unread === 0)
+  const ne4 = await req('/api/me/notifications', { cookie: cookieE })
+  check('通知中心：列表标记已读且未读数一致', ne4.data.unread === 0 && ne4.data.items[0].is_read === true)
+
+  // 关注通知
+  const fol1 = await req(`/api/users/${encodeURIComponent(testUserE)}/follow`, { method: 'POST', cookie: cookieF })
+  check('关注用户成功并生成 follow 通知', fol1.status === 200 && fol1.data.following === true && fol1.data.followers === 1)
+  const ne5 = await req('/api/me/notifications', { cookie: cookieE })
+  check(
+    'follow 通知字段正确',
+    ne5.data.total === 2 && ne5.data.unread === 1 && ne5.data.items[0].type === 'follow' && ne5.data.items[0].actor.username === testUserF && ne5.data.items[0].thread_id === null && ne5.data.items[0].is_read === false,
+    JSON.stringify(ne5.data.items?.[0])
+  )
+  const meEUnread = await req('/api/auth/me', { cookie: cookieE })
+  check('me 返回未读通知数 1', meEUnread.data.user.unread === 1)
+  const readAll = await req('/api/me/notifications/read', { method: 'POST', cookie: cookieE, body: { all: true } })
+  check('全部标为已读成功', readAll.status === 200 && readAll.data.unread === 0)
+  const ne6 = await req('/api/me/notifications', { cookie: cookieE })
+  check('全部已读后列表无未读项', ne6.data.unread === 0 && ne6.data.items.every((n) => n.is_read === true))
+  const folOff = await req(`/api/users/${encodeURIComponent(testUserE)}/follow`, { method: 'POST', cookie: cookieF })
+  check('取消关注成功', folOff.status === 200 && folOff.data.following === false && folOff.data.followers === 0)
+  const ne7 = await req('/api/me/notifications', { cookie: cookieE })
+  check('取消关注不会删除历史 follow 通知', ne7.data.total === 2 && ne7.data.unread === 0)
+}
+
+section('点赞积分与积分流水一致性')
+{
+  // 主题获赞：+1；取消点赞不扣回；重复点赞不重复加
+  const like1 = await req(`/api/threads/${tidE}/like`, { method: 'POST', cookie: cookieF })
+  const crE1 = await req('/api/me/credits', { cookie: cookieE })
+  check('主题被点赞：作者 +1 分并入流水', like1.data.liked === true && crE1.data.credits === 8 && crE1.data.logs.total === 3 && crE1.data.logs.items[0].delta === 1 && crE1.data.logs.items[0].reason === '主题获赞', JSON.stringify({ c: crE1.data.credits, t: crE1.data.logs.total }))
+  const unlike1 = await req(`/api/threads/${tidE}/like`, { method: 'POST', cookie: cookieF })
+  const crE2 = await req('/api/me/credits', { cookie: cookieE })
+  check('取消点赞：计数还原且积分不扣回', unlike1.data.liked === false && crE2.data.credits === 8 && crE2.data.logs.total === 3)
+  const like2 = await req(`/api/threads/${tidE}/like`, { method: 'POST', cookie: cookieF })
+  const crE3 = await req('/api/me/credits', { cookie: cookieE })
+  check('再次点赞：作者再 +1 分', like2.data.liked === true && crE3.data.credits === 9 && crE3.data.logs.total === 4)
+
+  // 自赞不奖励
+  const selfLike = await req(`/api/threads/${tidE}/like`, { method: 'POST', cookie: cookieE })
+  const selfUnlike = await req(`/api/threads/${tidE}/like`, { method: 'POST', cookie: cookieE })
+  const crE4 = await req('/api/me/credits', { cookie: cookieE })
+  check('给自己点赞不奖励积分', selfLike.data.liked === true && selfUnlike.data.liked === false && crE4.data.credits === 9 && crE4.data.logs.total === 4)
+
+  // 回复获赞（回复作者 F +1）
+  const likeReply = await req(`/api/replies/${replyId1}/like`, { method: 'POST', cookie: cookieE })
+  const crF1 = await req('/api/me/credits', { cookie: cookieF })
+  check('回复被点赞：回复作者 +1 分并入流水', likeReply.data.liked === true && crF1.data.credits === 5 && crF1.data.logs.total === 4 && crF1.data.logs.items[0].reason === '回复获赞' && crF1.data.logs.items[0].delta === 1, JSON.stringify({ c: crF1.data.credits, t: crF1.data.logs.total, r: crF1.data.logs.items[0]?.reason }))
+  const unlikeReply = await req(`/api/replies/${replyId1}/like`, { method: 'POST', cookie: cookieE })
+  const crF2 = await req('/api/me/credits', { cookie: cookieF })
+  check('取消回复点赞：积分不扣回', unlikeReply.data.liked === false && crF2.data.credits === 5 && crF2.data.logs.total === 4)
+
+  // 流水合计 = 当前余额
+  const eLogs = await req('/api/me/credits', { cookie: cookieE })
+  const sumE = eLogs.data.logs.items.reduce((a, l) => a + l.delta, 0)
+  const fLogs = await req('/api/me/credits', { cookie: cookieF })
+  const sumF = fLogs.data.logs.items.reduce((a, l) => a + l.delta, 0)
+  check('积分流水合计与余额一致', sumE === eLogs.data.credits && eLogs.data.logs.total === 4 && sumF === fLogs.data.credits && fLogs.data.logs.total === 4, JSON.stringify({ sumE, cE: eLogs.data.credits, sumF, cF: fLogs.data.credits }))
+  check('积分日志分页信息完整', eLogs.data.logs.page === 1 && eLogs.data.logs.pages === 1 && eLogs.data.logs.pageSize === 12)
+}
+
+section('管理后台：站点设置与友情链接')
+{
+  const orig = await req('/api/admin/settings', { cookie: adminCookie })
+  const origSettings = orig.data.settings
+  const origLinks = orig.data.links
+
+  const guestGet = await req('/api/admin/settings')
+  const guestPost = await req('/api/admin/links', { method: 'POST', body: { name: '访客', url: 'https://example.com/' } })
+  check('未登录访问站点设置 / 友链管理 401', guestGet.status === 401 && guestPost.status === 401)
+  const userDenied = await Promise.all([
+    req('/api/admin/settings', { cookie: cookieE }),
+    req('/api/admin/settings', { method: 'PUT', cookie: cookieE, body: { settings: { site_tagline: '越权' } } }),
+    req('/api/admin/links', { method: 'POST', cookie: cookieE, body: { name: '越权', url: 'https://example.com/' } }),
+    req('/api/admin/links/1', { method: 'PATCH', cookie: cookieE, body: { name: '越权' } }),
+    req('/api/admin/links/1', { method: 'DELETE', cookie: cookieE }),
+  ])
+  check('普通用户访问站点设置 / 友链管理均 403', userDenied.every((r) => r.status === 403))
+
+  check(
+    '管理员获取站点设置与 3 条友链',
+    orig.status === 200 && origSettings.site_name === '羡鱼社区' && origSettings.site_tagline === '分享 · 交流 · 互助' && origLinks.length === 3 && origLinks[0].sort === 1 && origLinks[2].sort === 3,
+    JSON.stringify({ s: origSettings?.site_name, l: origLinks?.length })
+  )
+
+  const noWrap = await req('/api/admin/settings', { method: 'PUT', cookie: adminCookie, body: { site_tagline: '缺少 settings 包裹' } })
+  check('设置参数缺少 settings 包裹被拒绝 400', noWrap.status === 400)
+  const emptyPut = await req('/api/admin/settings', { method: 'PUT', cookie: adminCookie, body: { settings: {} } })
+  check('空设置被拒绝 400', emptyPut.status === 400)
+  const emptyName = await req('/api/admin/settings', { method: 'PUT', cookie: adminCookie, body: { settings: { site_name: '   ' } } })
+  check('站点名称为空被拒绝 400', emptyName.status === 400)
+  const savePut = await req('/api/admin/settings', {
+    method: 'PUT',
+    cookie: adminCookie,
+    body: { settings: { site_name: '冒烟测试站', site_tagline: '测'.repeat(40), announcement: '冒烟测试公告', unknown_key: '应被忽略' } },
+  })
+  check(
+    '保存站点设置成功（超长裁剪、未知键忽略）',
+    savePut.status === 200 && savePut.data.ok === true && savePut.data.settings.site_name === '冒烟测试站' && savePut.data.settings.site_tagline.length === 30 && savePut.data.settings.announcement === '冒烟测试公告' && savePut.data.settings.unknown_key === undefined && savePut.data.settings.site_summary === origSettings.site_summary,
+    JSON.stringify(savePut.data.settings)
+  )
+  const metaAfter = await req('/api/meta')
+  check('meta 实时反映新站点设置', metaAfter.data.settings.site_name === '冒烟测试站' && metaAfter.data.settings.announcement === '冒烟测试公告' && metaAfter.data.settings.site_tagline === '测'.repeat(30))
+  const feedAfter = await req('/feed.xml')
+  check('feed.xml 标题随站点名称变化', String(feedAfter.data).includes('<title>冒烟测试站</title>'))
+  const restorePut = await req('/api/admin/settings', { method: 'PUT', cookie: adminCookie, body: { settings: origSettings } })
+  const metaRestored = await req('/api/meta')
+  check('恢复站点设置成功', restorePut.status === 200 && metaRestored.data.settings.site_name === '羡鱼社区' && metaRestored.data.settings.site_tagline === '分享 · 交流 · 互助' && metaRestored.data.settings.announcement === origSettings.announcement)
+
+  // 友情链接 CRUD
+  const badUrl = await req('/api/admin/links', { method: 'POST', cookie: adminCookie, body: { name: '坏链接', url: 'javascript:alert(1)' } })
+  check('非法友链地址被拒绝 400', badUrl.status === 400)
+  const noName = await req('/api/admin/links', { method: 'POST', cookie: adminCookie, body: { url: 'https://example.com/' } })
+  check('缺少友链名称被拒绝 400', noName.status === 400)
+  const badSort = await req('/api/admin/links', { method: 'POST', cookie: adminCookie, body: { name: '坏排序', url: 'https://example.com/', sort: 10000 } })
+  check('非法排序值被拒绝 400', badSort.status === 400)
+  const addLink = await req('/api/admin/links', { method: 'POST', cookie: adminCookie, body: { name: '冒烟测试友链', url: 'https://example.com/smoke', description: '临时友链' } })
+  const linkId = addLink.data.link?.id
+  check('新增友链成功 201 且未给排序时自动排到最后', addLink.status === 201 && addLink.data.ok === true && linkId > 0 && addLink.data.link.sort === 4 && addLink.data.link.description === '临时友链', JSON.stringify(addLink.data))
+  const meta4 = await req('/api/meta')
+  check('meta 返回 4 条友链且包含新友链', meta4.data.links.length === 4 && meta4.data.links[3].id === linkId && meta4.data.links[3].name === '冒烟测试友链' && meta4.data.links[3].url === 'https://example.com/smoke')
+
+  const patchLink = await req(`/api/admin/links/${linkId}`, { method: 'PATCH', cookie: adminCookie, body: { name: '冒烟测试友链（改）', sort: 0 } })
+  check(
+    '编辑友链支持部分字段更新',
+    patchLink.status === 200 && patchLink.data.link.name === '冒烟测试友链（改）' && patchLink.data.link.sort === 0 && patchLink.data.link.url === 'https://example.com/smoke' && patchLink.data.link.description === '临时友链',
+    JSON.stringify(patchLink.data)
+  )
+  const metaFirst = await req('/api/meta')
+  check('排序调整后新友链排在最前', metaFirst.data.links[0].id === linkId && metaFirst.data.links[0].name === '冒烟测试友链（改）')
+  const patchBad = await req(`/api/admin/links/${linkId}`, { method: 'PATCH', cookie: adminCookie, body: { url: 'ftp://example.com' } })
+  check('编辑为非法地址被拒绝 400', patchBad.status === 400)
+  const patch404 = await req('/api/admin/links/999999', { method: 'PATCH', cookie: adminCookie, body: { name: '不存在' } })
+  check('编辑不存在的友链 404', patch404.status === 404)
+  const delLink = await req(`/api/admin/links/${linkId}`, { method: 'DELETE', cookie: adminCookie })
+  const meta3 = await req('/api/meta')
+  check('删除友链成功且 meta 恢复 3 条', delLink.status === 200 && meta3.data.links.length === 3 && meta3.data.links.every((l) => l.id !== linkId))
+  const delAgain = await req(`/api/admin/links/${linkId}`, { method: 'DELETE', cookie: adminCookie })
+  check('重复删除友链 404', delAgain.status === 404)
+}
+
+section('清理 v1.4 测试数据')
+{
+  const delThread = await req(`/api/threads/${tidE}`, { method: 'DELETE', cookie: adminCookie })
+  check('管理员删除测试主题成功', delThread.status === 200)
+  const neAfter = await req('/api/me/notifications', { cookie: cookieE })
+  const nfAfter = await req('/api/me/notifications', { cookie: cookieF })
+  check(
+    '主题删除后相关通知被级联清理（仅保留无主题的 follow 通知）',
+    neAfter.status === 200 && neAfter.data.total === 1 && neAfter.data.items[0].type === 'follow' && nfAfter.status === 200 && nfAfter.data.total === 0,
+    JSON.stringify({ e: neAfter.data.total, f: nfAfter.data.total })
+  )
+  const delE = await req(`/api/admin/users/${idE}`, { method: 'DELETE', cookie: adminCookie })
+  const delF = await req(`/api/admin/users/${idF}`, { method: 'DELETE', cookie: adminCookie })
+  check('删除两个测试用户成功', delE.status === 200 && delF.status === 200)
+  const goneE = await req('/api/users/' + encodeURIComponent(testUserE))
+  const goneF = await req('/api/users/' + encodeURIComponent(testUserF))
+  check('被删测试用户主页 404', goneE.status === 404 && goneF.status === 404)
+  const final1 = await req('/api/meta')
+  const final2 = await req('/api/admin/settings', { cookie: adminCookie })
+  check('清理后种子数据与站点设置恢复原状', final1.data.stats.threads === 31 && final1.data.links.length === 3 && final1.data.settings.site_name === '羡鱼社区' && final2.data.settings.site_tagline === '分享 · 交流 · 互助' && final2.data.links.length === 3)
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`)
 if (fail) {
   console.log('失败项：')

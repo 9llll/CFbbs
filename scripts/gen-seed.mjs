@@ -830,6 +830,83 @@ const favorites = [
 ]
 
 /* ------------------------------------------------------------------ */
+/* 站点设置 / 友情链接                                                  */
+/* ------------------------------------------------------------------ */
+const settingsRows = [
+  ['site_name', '羡鱼社区'],
+  ['site_tagline', '分享 · 交流 · 互助'],
+  ['site_summary', '一个安静的技术交流社区，聊技术、分享资源、记录日常折腾。'],
+  ['site_description', '羡鱼社区是一个围绕技术折腾、资源分享与日常交流的小而美的论坛，涵盖 Cloudflare、Typecho、前端开发、资源分享与互助问答。'],
+  ['footer_text', '© 2026 羡鱼社区. All Rights Reserved.'],
+  ['announcement', '欢迎来到羡鱼社区！发帖前请先阅读置顶的社区公约，友善交流、认真分享。'],
+]
+const friendLinks = [
+  { name: '3x3 资源站', url: 'https://www.3x3.top/', description: '资源与工具分享站' },
+  { name: 'Xy-blog', url: 'https://x.3x3.top/', description: 'Astro + Fuwari 资源下载博客' },
+  { name: 'CFbbs 源码', url: 'https://github.com/9llll/CFbbs', description: '本项目开源仓库' },
+]
+
+/* ------------------------------------------------------------------ */
+/* 积分 / 签到 / 通知预计算                                             */
+/* ------------------------------------------------------------------ */
+const DAY = 86400
+const cstDayKey = (ts) => new Date((ts + 8 * 3600) * 1000).toISOString().slice(0, 10)
+const mentionNames = (text) => {
+  const found = []
+  const re = /@([\u4e00-\u9fa5A-Za-z0-9_]{2,16})/g
+  let m
+  while ((m = re.exec(String(text || '')))) {
+    if (!found.includes(m[1])) found.push(m[1])
+  }
+  return found
+}
+const snippetText = (text, max = 80) =>
+  String(text || '')
+    .replace(/\[hide(?:=[^\]]*)?\][\s\S]*?\[\/hide\]/gi, ' [隐藏内容] ')
+    .replace(/[*`>#]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+
+const creditMap = new Map(users.map((u) => [u.username, 0]))
+const creditLogRows = []
+const checkinRows = []
+users.forEach((u, i) => {
+  // 每位用户最近一次签到在 1–4 天前，连续 5–8 天（manually 不含今天，便于演示“今日签到”）
+  const latestAgo = 1 + (i % 4)
+  const len = 5 + (i % 4)
+  for (let k = 1; k <= len; k++) {
+    const ago = latestAgo + (len - k)
+    const ts = NOW - ago * DAY
+    const reward = 2 + Math.min(k - 1, 5)
+    checkinRows.push({ username: u.username, day: cstDayKey(ts), streak: k, credits: reward, created_at: ts })
+    creditLogRows.push({ username: u.username, delta: reward, reason: `每日签到（连续 ${k} 天）`, ts })
+  }
+})
+const contentStat = new Map(users.map((u) => [u.username, { threads: 0, replies: 0, likes: 0 }]))
+threads.forEach((t) => {
+  const ts = contentStat.get(t.author)
+  if (ts) {
+    ts.threads += 1
+    ts.likes += (t.likesBy || []).length
+  }
+  ;(t.replies || []).forEach((r) => {
+    const rs = contentStat.get(r.by)
+    if (rs) {
+      rs.replies += 1
+      rs.likes += (r.likes || []).length
+    }
+  })
+})
+users.forEach((u) => {
+  const st = contentStat.get(u.username)
+  if (st.threads) creditLogRows.push({ username: u.username, delta: st.threads * 5, reason: `发布主题 ×${st.threads}`, ts: NOW - 2 * DAY })
+  if (st.replies) creditLogRows.push({ username: u.username, delta: st.replies, reason: `发表回复 ×${st.replies}`, ts: NOW - DAY })
+  if (st.likes) creditLogRows.push({ username: u.username, delta: st.likes, reason: `内容获赞 ×${st.likes}`, ts: NOW - 43200 })
+})
+creditLogRows.forEach((l) => creditMap.set(l.username, creditMap.get(l.username) + l.delta))
+
+/* ------------------------------------------------------------------ */
 /* 生成 SQL                                                            */
 /* ------------------------------------------------------------------ */
 const q = (v) => (v === null || v === undefined ? 'NULL' : `'${String(v).replaceAll("'", "''")}'`)
@@ -838,6 +915,11 @@ const int = (v) => String(Math.trunc(Number(v)))
 const out = []
 out.push('-- 本文件由 scripts/gen-seed.mjs 自动生成，请勿手工修改。')
 out.push('-- 生成时间戳：' + NOW)
+out.push('DELETE FROM notifications;')
+out.push('DELETE FROM credit_logs;')
+out.push('DELETE FROM checkins;')
+out.push('DELETE FROM friend_links;')
+out.push('DELETE FROM settings;')
 out.push('DELETE FROM poll_votes;')
 out.push('DELETE FROM poll_options;')
 out.push('DELETE FROM polls;')
@@ -851,7 +933,7 @@ out.push('DELETE FROM boards;')
 out.push('DELETE FROM sections;')
 out.push('DELETE FROM sessions;')
 out.push('DELETE FROM users;')
-out.push("DELETE FROM sqlite_sequence WHERE name IN ('users','sections','boards','threads','replies','poll_options','poll_votes');")
+out.push("DELETE FROM sqlite_sequence WHERE name IN ('users','sections','boards','threads','replies','poll_options','poll_votes','notifications','credit_logs','friend_links');")
 out.push('')
 
 const userId = new Map()
@@ -866,8 +948,17 @@ users.forEach((u, i) => {
   const created = NOW - (400 - i * 17) * 86400
   const seen = NOW - (i + 1) * 137
   out.push(
-    `INSERT INTO users (id, username, password_hash, bio, signature, role, color, created_at, last_seen_at) VALUES (${id}, ${q(u.username)}, ${q(hashPassword(u.password))}, ${q(u.bio)}, ${q(u.signature || '')}, ${q(u.role || 'user')}, ${q(u.color)}, ${int(created)}, ${int(seen)});`
+    `INSERT INTO users (id, username, password_hash, bio, signature, role, color, credits, created_at, last_seen_at) VALUES (${id}, ${q(u.username)}, ${q(hashPassword(u.password))}, ${q(u.bio)}, ${q(u.signature || '')}, ${q(u.role || 'user')}, ${q(u.color)}, ${int(creditMap.get(u.username) || 0)}, ${int(created)}, ${int(seen)});`
   )
+})
+out.push('')
+
+out.push('-- 签到与积分流水')
+checkinRows.forEach((c) => {
+  out.push(`INSERT INTO checkins (user_id, day, streak, credits, created_at) VALUES (${userId.get(c.username)}, ${q(c.day)}, ${c.streak}, ${c.credits}, ${int(c.created_at)});`)
+})
+creditLogRows.forEach((l) => {
+  out.push(`INSERT INTO credit_logs (user_id, delta, reason, created_at) VALUES (${userId.get(l.username)}, ${l.delta}, ${q(l.reason)}, ${int(l.ts)});`)
 })
 out.push('')
 
@@ -893,6 +984,7 @@ let pollOptionSeq = 0
 let pollVoteSeq = 0
 const likeRows = []
 const replyLikeRows = []
+const notifRows = []
 const stats = { threads: 0, replies: 0, likes: 0, polls: 0, pollVotes: 0 }
 
 threads.forEach((t, ti) => {
@@ -959,6 +1051,14 @@ threads.forEach((t, ti) => {
       if (!lu) throw new Error('未知点赞用户: ' + uname)
       replyLikeRows.push(`(${lu}, 'reply', ${replySeq}, ${int(replyTimes[ri] + 1800)})`)
     })
+    // 通知：回复主题作者；回复里 @ 到的其他用户
+    if (r.by !== t.author) {
+      notifRows.push({ user: t.author, actor: r.by, type: 'reply', threadId: id, replyId: replySeq, content: snippetText(r.text), createdAt: replyTimes[ri] })
+    }
+    mentionNames(r.text).forEach((mn) => {
+      if (mn === r.by || mn === t.author || !userId.has(mn)) return
+      notifRows.push({ user: mn, actor: r.by, type: 'mention', threadId: id, replyId: replySeq, content: snippetText(r.text), createdAt: replyTimes[ri] })
+    })
   })
 
   stats.threads += 1
@@ -979,7 +1079,9 @@ follows.forEach(([a, b], i) => {
   const fa = userId.get(a)
   const fb = userId.get(b)
   if (!fa || !fb) throw new Error('未知关注用户: ' + a + ' / ' + b)
-  out.push(`INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (${fa}, ${fb}, ${int(NOW - (60 - i) * 3600)});`)
+  const ts = NOW - (60 - i) * 3600
+  out.push(`INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (${fa}, ${fb}, ${int(ts)});`)
+  notifRows.push({ user: b, actor: a, type: 'follow', threadId: null, replyId: null, content: '', createdAt: ts })
 })
 favorites.forEach(([a, tid], i) => {
   const fu = userId.get(a)
@@ -989,9 +1091,28 @@ favorites.forEach(([a, tid], i) => {
 })
 out.push('')
 
+out.push('-- 站内通知（3 天前的标为已读）')
+notifRows.forEach((n) => {
+  if (!userId.has(n.user) || !userId.has(n.actor)) throw new Error('未知通知用户: ' + n.user + ' / ' + n.actor)
+  const read = n.createdAt < NOW - 3 * 86400 ? 1 : 0
+  out.push(
+    `INSERT INTO notifications (user_id, actor_id, type, thread_id, reply_id, content, is_read, created_at) VALUES (${userId.get(n.user)}, ${userId.get(n.actor)}, ${q(n.type)}, ${n.threadId === null ? 'NULL' : int(n.threadId)}, ${n.replyId === null ? 'NULL' : int(n.replyId)}, ${q(n.content)}, ${read}, ${int(n.createdAt)});`
+  )
+})
+out.push('')
+
+out.push('-- 站点设置与友情链接')
+settingsRows.forEach(([key, value]) => {
+  out.push(`INSERT INTO settings (key, value) VALUES (${q(key)}, ${q(value)});`)
+})
+friendLinks.forEach((l, i) => {
+  out.push(`INSERT INTO friend_links (id, name, url, description, sort, created_at) VALUES (${i + 1}, ${q(l.name)}, ${q(l.url)}, ${q(l.description)}, ${i + 1}, ${int(NOW - (20 - i) * 86400)});`)
+})
+out.push('')
+
 writeFileSync(join(ROOT, 'db', 'seed.sql'), out.join('\n') + '\n', 'utf8')
 
 const kb = (Buffer.byteLength(out.join('\n')) / 1024).toFixed(1)
-console.log(`seed.sql 已生成：${stats.threads} 主题 / ${stats.replies} 回复 / ${allLikes.length} 点赞 / ${stats.polls} 投票（${stats.pollVotes} 票） / ${follows.length} 关注 / ${favorites.length} 收藏 / ${kb} KB`)
+console.log(`seed.sql 已生成：${stats.threads} 主题 / ${stats.replies} 回复 / ${allLikes.length} 点赞 / ${stats.polls} 投票（${stats.pollVotes} 票） / ${follows.length} 关注 / ${favorites.length} 收藏 / ${checkinRows.length} 签到 / ${creditLogRows.length} 积分流水 / ${notifRows.length} 通知 / ${friendLinks.length} 友链 / ${kb} KB`)
 console.log(`管理员账号：羡鱼 / ${ADMIN_PASSWORD}`)
 console.log(`演示用户密码：${DEMO_PASSWORD}（${users.filter((u) => u.role !== 'admin').map((u) => u.username).join('、')}）`)

@@ -5688,3 +5688,638 @@ select.text-input {
     margin-left: 0;
   }
 }
+
+/* ==========================================================================
+   v1.4：签到积分 / 通知中心 / 站点设置与友情链接
+   ========================================================================== */
+
+/* 导航通知铃铛 */
+.nav-bell {
+  position: relative;
+}
+
+.nav-badge {
+  position: absolute;
+  top: 0.1rem;
+  right: 0.02rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.22rem;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 0 0 2px var(--card-bg);
+  font-variant-numeric: tabular-nums;
+}
+
+.panel-badge,
+.drawer-badge {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.15rem;
+  height: 1.15rem;
+  padding: 0 0.3rem;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.footer-friends {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+.footer-friends .sep {
+  color: var(--text-5);
+}
+
+/* 全站公告 */
+.site-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin-bottom: 0.9rem;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid color-mix(in oklab, var(--primary) 26%, transparent);
+  border-radius: 0.85rem;
+  background: color-mix(in oklab, var(--primary) 8%, var(--card-bg));
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.site-notice .icon {
+  flex-shrink: 0;
+  margin-top: 0.15rem;
+  color: var(--primary);
+}
+
+/* 签到卡片（右侧栏） */
+.checkin-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.8rem 0.9rem 0.9rem;
+}
+
+.checkin-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+}
+
+.checkin-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.1rem;
+  padding: 0.5rem 0.35rem;
+  border-radius: 0.65rem;
+  background: color-mix(in oklab, var(--btn-regular-bg) 45%, var(--card-bg));
+}
+
+.checkin-stat b {
+  font-size: 17px;
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.checkin-stat span {
+  font-size: 10.5px;
+  color: var(--text-4);
+}
+
+.checkin-btn.done {
+  background: color-mix(in oklab, var(--btn-regular-bg) 70%, var(--card-bg));
+  color: var(--text-3);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.checkin-btn:disabled {
+  opacity: 0.85;
+  cursor: default;
+  transform: none;
+}
+
+.checkin-guest {
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-3);
+}
+
+.checkin-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.15rem;
+  font-size: 11.5px;
+  color: var(--text-4);
+  transition: color 0.15s;
+}
+
+.checkin-more:hover {
+  color: var(--primary);
+}
+
+/* 积分中心 */
+.credits-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.9rem;
+  padding: 1.05rem 1.25rem;
+}
+
+.credits-hero-main {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  min-width: 0;
+}
+
+.credits-hero-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 3.1rem;
+  height: 3.1rem;
+  border-radius: 0.95rem;
+  color: #b45309;
+  background: color-mix(in oklab, #f59e0b 18%, var(--card-bg));
+}
+
+[data-theme="dark"] .credits-hero-icon {
+  color: #fbbf24;
+  background: color-mix(in oklab, #f59e0b 22%, var(--card-bg));
+}
+
+.credits-hero-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.credits-hero-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-4);
+}
+
+.credits-hero-num {
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.credits-hero-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.1rem 0.3rem;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.credits-hero-sub .sep {
+  font-style: normal;
+  color: var(--text-4);
+  opacity: 0.7;
+}
+
+.credits-hero-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.35rem;
+}
+
+.credits-hero-hint {
+  font-size: 11px;
+  color: var(--text-4);
+}
+
+.credits-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 17.5rem;
+  gap: 0.9rem;
+  align-items: start;
+}
+
+.credits-side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  min-width: 0;
+}
+
+.credits-card {
+  overflow: hidden;
+}
+
+.credit-logs {
+  display: flex;
+  flex-direction: column;
+}
+
+.credit-log-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.65rem 1rem;
+  border-bottom: 1px solid var(--line-divider);
+}
+
+.credit-log-row:last-child {
+  border-bottom: none;
+}
+
+.credit-log-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1.9rem;
+  height: 1.9rem;
+  border-radius: 0.6rem;
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.credit-log-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.credit-log-main b {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.credit-log-main time {
+  font-size: 11px;
+  color: var(--text-4);
+}
+
+.credit-log-delta {
+  font-size: 14px;
+  font-weight: 800;
+  color: #059669;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-theme="dark"] .credit-log-delta {
+  color: #34d399;
+}
+
+.credit-ranks {
+  display: flex;
+  flex-direction: column;
+  padding: 0.35rem 0;
+}
+
+.credit-rank-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  padding: 0.4rem 0.9rem;
+  font-size: 12.5px;
+}
+
+.credit-rank-row.me {
+  background: var(--primary-soft);
+}
+
+.credit-rank-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: 0.4rem;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-3);
+  background: var(--btn-regular-bg);
+  font-variant-numeric: tabular-nums;
+}
+
+.credit-rank-num.top {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.18);
+}
+
+[data-theme="dark"] .credit-rank-num.top {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.2);
+}
+
+.credit-rank-name {
+  min-width: 0;
+  font-weight: 600;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.credit-rank-name:hover {
+  color: var(--primary);
+}
+
+.credit-rank-score {
+  margin-left: auto;
+  font-weight: 800;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.credit-rules .rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin: 0;
+  padding: 0.7rem 0.95rem 0.85rem;
+  list-style: none;
+}
+
+.rule-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+
+.rule-list .icon {
+  flex-shrink: 0;
+  margin-top: 0.2rem;
+  color: var(--primary);
+}
+
+/* 通知中心 */
+.notices-card .card-head {
+  flex-wrap: wrap;
+}
+
+.notif-read-all {
+  flex-shrink: 0;
+}
+
+.notice-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.notice-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  width: 100%;
+  padding: 0.8rem 1rem;
+  text-align: left;
+  border-bottom: 1px solid var(--line-divider);
+  transition: background-color 0.15s;
+}
+
+.notice-main:last-child {
+  border-bottom: none;
+}
+
+.notice-main:hover {
+  background: color-mix(in oklab, var(--btn-regular-bg) 40%, transparent);
+}
+
+.notice-main.unread {
+  background: color-mix(in oklab, var(--primary) 5%, transparent);
+}
+
+.notice-avatar {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.notice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.notice-text {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.notice-text b {
+  font-weight: 700;
+  color: var(--text-1);
+}
+
+.notice-snippet {
+  padding: 0.35rem 0.55rem;
+  border-radius: 0.5rem;
+  background: color-mix(in oklab, var(--btn-regular-bg) 45%, var(--card-bg));
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.notice-time {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: 11px;
+  color: var(--text-4);
+}
+
+.notice-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.05rem 0.35rem;
+  border-radius: 0.35rem;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--kind, var(--primary));
+  background: color-mix(in oklab, var(--kind, #3b82f6) 14%, transparent);
+}
+
+.notice-dot {
+  flex-shrink: 0;
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-top: 0.45rem;
+  border-radius: 999px;
+  background: #ef4444;
+}
+
+/* 后台站点设置 */
+.adm-settings-card {
+  padding-bottom: 1.25rem;
+}
+
+.adm-settings-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.85rem 1rem;
+}
+
+.adm-links-card .card-head {
+  flex-wrap: wrap;
+}
+
+.adm-links-card .card-head .btn {
+  margin-left: auto;
+}
+
+.adm-links-card .card-head .head-meta + .btn {
+  margin-left: 0.5rem;
+}
+
+.adm-link-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.adm-link-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.7rem 1rem;
+  border-bottom: 1px solid var(--line-divider);
+}
+
+.adm-link-row:last-child {
+  border-bottom: none;
+}
+
+.adm-link-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.adm-link-main b {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+
+.adm-link-main a {
+  font-size: 12px;
+  color: var(--primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adm-link-main a:hover {
+  text-decoration: underline;
+}
+
+.adm-link-desc {
+  font-size: 11.5px;
+  color: var(--text-4);
+}
+
+.adm-link-sort {
+  font-size: 11.5px;
+  color: var(--text-4);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.adm-link-row .adm-actions {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 900px) {
+  .credits-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .credits-hero {
+    padding: 0.9rem 1rem;
+  }
+
+  .credits-hero-action {
+    align-items: flex-start;
+    width: 100%;
+  }
+
+  .credits-hero-num {
+    font-size: 24px;
+  }
+
+  .credits-hero-sub {
+    gap: 0.1rem 0.55rem;
+  }
+
+  .credits-hero-sub .sep {
+    display: none;
+  }
+
+  .adm-settings-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .adm-link-row {
+    flex-wrap: wrap;
+  }
+
+  .adm-link-main {
+    flex-basis: 100%;
+  }
+
+  .adm-link-sort {
+    margin-right: auto;
+  }
+
+  .notice-main {
+    padding: 0.75rem 0.75rem;
+  }
+
+  .notif-read-all {
+    margin-left: auto;
+  }
+}

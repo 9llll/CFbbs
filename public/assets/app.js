@@ -40,12 +40,22 @@ function toggleTheme() {
 
 function renderNavAuth() {
   const el = $('nav-auth')
-  if (!el) return
   const u = state.user
+  // 顶部通知铃铛与未读角标（未登录时隐藏）
+  const bell = $('nav-bell')
+  const badge = $('nav-unread')
+  if (bell) bell.hidden = !u
+  if (badge) {
+    const n = u ? u.unread || 0 : 0
+    badge.hidden = n <= 0
+    badge.textContent = n > 99 ? '99+' : String(n)
+  }
+  if (!el) return
   if (!u) {
     el.innerHTML = `<a class="btn-login" href="/login" data-link>登录</a>`
     return
   }
+  const unread = u.unread || 0
   el.innerHTML = `<div class="user-menu" id="user-menu">
     <button class="user-trigger" type="button" data-action="toggle-dropdown" aria-haspopup="menu" aria-expanded="false" aria-label="账号菜单">
       ${avatarHtml(u, 32)}${icon('chevron-down', 14, 'user-caret')}
@@ -55,10 +65,12 @@ function renderNavAuth() {
         ${avatarHtml(u, 38)}
         <div class="user-panel-meta">
           <b>${escapeHtml(u.username)}</b>
-          <span>${u.role === 'admin' ? '管理员' : '社区成员'}</span>
+          <span>${u.role === 'admin' ? '管理员' : '社区成员'} · ${u.credits ?? 0} 积分</span>
         </div>
       </div>
       <div class="panel-sep"></div>
+      <a class="panel-item" href="/notifications" data-link role="menuitem">${icon('bell', 15)}通知中心${unread > 0 ? `<span class="panel-badge">${unread > 99 ? '99+' : unread}</span>` : ''}</a>
+      <a class="panel-item" href="/credits" data-link role="menuitem">${icon('coins', 15)}积分中心</a>
       <a class="panel-item" href="/u/${encodeURIComponent(u.username)}" data-link role="menuitem">${icon('user', 15)}个人主页</a>
       <a class="panel-item" href="/favorites" data-link role="menuitem">${icon('bookmark', 15)}我的收藏</a>
       <a class="panel-item" href="/settings" data-link role="menuitem">${icon('settings', 15)}个人设置</a>
@@ -120,9 +132,12 @@ function renderDrawer() {
   const root = $('drawer-root')
   if (!root) return
   const u = state.user
+  const siteName = state.meta?.settings?.site_name || '羡鱼社区'
   const account = u
-    ? `<div class="drawer-user">${avatarHtml(u, 38)}<div><b>${escapeHtml(u.username)}</b><span>${u.role === 'admin' ? '管理员' : '社区成员'}</span></div></div>
+    ? `<div class="drawer-user">${avatarHtml(u, 38)}<div><b>${escapeHtml(u.username)}</b><span>${u.role === 'admin' ? '管理员' : '社区成员'} · ${u.credits ?? 0} 积分</span></div></div>
        <a class="drawer-link" href="/new" data-link>${icon('pen-line', 16)}发布主题</a>
+       <a class="drawer-link" href="/notifications" data-link>${icon('bell', 16)}通知中心${u.unread > 0 ? `<span class="drawer-badge">${u.unread > 99 ? '99+' : u.unread}</span>` : ''}</a>
+       <a class="drawer-link" href="/credits" data-link>${icon('coins', 16)}积分中心</a>
        <a class="drawer-link" href="/u/${encodeURIComponent(u.username)}" data-link>${icon('user', 16)}个人主页</a>
        <a class="drawer-link" href="/favorites" data-link>${icon('bookmark', 16)}我的收藏</a>
        <a class="drawer-link" href="/settings" data-link>${icon('settings', 16)}个人设置</a>
@@ -138,7 +153,7 @@ function renderDrawer() {
       <div class="drawer-head">
         <a class="brand" href="/" data-link>
           <span class="brand-mark">${brandMark(20)}</span>
-          <span class="brand-name">羡鱼社区</span>
+          <span class="brand-name">${escapeHtml(siteName)}</span>
         </a>
         <button class="icon-btn" type="button" data-action="close-drawer" aria-label="关闭菜单">${icon('x', 18)}</button>
       </div>
@@ -212,6 +227,8 @@ function parseRoute() {
   if (pathname === '/search') return { name: 'search', query }
   if (pathname === '/favorites') return { name: 'favorites', query }
   if (pathname === '/settings') return { name: 'settings', query }
+  if (pathname === '/credits') return { name: 'credits', query }
+  if (pathname === '/notifications') return { name: 'notifications', query }
   if (pathname === '/admin') return { name: 'admin', query }
   return { name: 'notfound', query }
 }
@@ -251,8 +268,14 @@ async function renderRoute({ scrollTop = true } = {}) {
   closeDrawer()
   if (scrollTop) window.scrollTo(0, 0)
 
-  // 未登录访问发布页 / 我的收藏 / 个人设置 / 管理后台 → 去登录
-  const loginNeeded = route.name === 'new' || route.name === 'favorites' || route.name === 'settings' || route.name === 'admin'
+  // 未登录访问发布页 / 我的收藏 / 个人设置 / 积分 / 通知 / 管理后台 → 去登录
+  const loginNeeded =
+    route.name === 'new' ||
+    route.name === 'favorites' ||
+    route.name === 'settings' ||
+    route.name === 'credits' ||
+    route.name === 'notifications' ||
+    route.name === 'admin'
   if (loginNeeded && !state.user) {
     const next = encodeURIComponent(route.name === 'admin' ? '/admin' + (location.search || '') : location.pathname + location.search)
     history.replaceState(null, '', `/login?next=${next}`)
@@ -277,6 +300,8 @@ async function renderRoute({ scrollTop = true } = {}) {
     else if (route.name === 'search') view = await views.renderSearch({ query: route.query })
     else if (route.name === 'favorites') view = await views.renderFavorites({ query: route.query })
     else if (route.name === 'settings') view = views.renderSettings()
+    else if (route.name === 'credits') view = await views.renderCredits({ query: route.query })
+    else if (route.name === 'notifications') view = await views.renderNotifications({ query: route.query })
     else if (route.name === 'admin') view = await views.renderAdmin({ query: route.query })
     else view = views.renderNotFound()
   } catch (err) {
@@ -296,10 +321,12 @@ async function renderRoute({ scrollTop = true } = {}) {
 
   document.title = view.title
   document.body.classList.toggle('admin-layout', view.layout === 'admin')
-  $('main').innerHTML = view.html
+  const noticeHtml = view.layout === 'admin' ? '' : views.siteNoticeHtml()
+  $('main').innerHTML = noticeHtml + view.html
   currentRail = view.rail || { kind: 'home' }
   $('right-rail').innerHTML = views.renderRightRail(currentRail)
   renderLeftNav()
+  applySiteSettings()
   quoteTarget = null
   bindCoverFallbacks()
   if (location.hash) scrollToHash(location.hash)
@@ -315,12 +342,39 @@ async function refreshMeta() {
   try {
     state.meta = await api('/meta')
     renderLeftNav()
+    applySiteSettings()
     if (currentRail.kind !== 'thread') {
       $('right-rail').innerHTML = views.renderRightRail(currentRail)
     }
   } catch {
     /* 忽略：下次导航会重新获取 */
   }
+}
+
+// 把后台保存的站点设置应用到静态外壳：品牌名、meta 描述、页脚与友链
+function applySiteSettings() {
+  const s = state.meta?.settings || {}
+  const name = s.site_name || '羡鱼社区'
+  document.querySelectorAll('.navbar .brand-name').forEach((el) => {
+    el.textContent = name
+  })
+  const brand = document.querySelector('.navbar .brand')
+  if (brand) brand.setAttribute('aria-label', `${name} 首页`)
+  const desc = document.querySelector('meta[name="description"]')
+  if (desc && s.site_description) desc.setAttribute('content', s.site_description)
+  const rss = document.querySelector('link[rel="alternate"][type="application/rss+xml"]')
+  if (rss) rss.setAttribute('title', name)
+  const footerCopy = $('footer-copy')
+  if (footerCopy) footerCopy.textContent = s.footer_text || `© 2026 ${name}. All Rights Reserved.`
+  const friends = $('footer-friends')
+  const links = state.meta?.links || []
+  if (friends) {
+    friends.innerHTML = links
+      .map((l) => `<a href="${escapeHtml(l.url)}" target="_blank" rel="noopener">${escapeHtml(l.name)}</a>`)
+      .join('<span class="sep">/</span>')
+  }
+  const sep = $('footer-friend-sep')
+  if (sep) sep.hidden = links.length === 0
 }
 
 function bindCoverFallbacks() {
@@ -938,6 +992,192 @@ async function submitSettings(form) {
   }
 }
 
+/* ------------------------------ 签到 / 通知 / 后台站点设置 ------------------------------ */
+
+async function doCheckin(btn) {
+  if (!state.user) {
+    toast('登录后才能签到', 'info')
+    goLogin()
+    return
+  }
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  try {
+    const res = await api('/me/checkin', { method: 'POST', body: {} })
+    state.user.credits = res.credits
+    state.user.checked_in_today = true
+    state.user.checkin_streak = res.streak
+    renderNavAuth()
+    toast(`签到成功，获得 ${res.reward} 积分（连续签到 ${res.streak} 天）`, 'success')
+  } catch (err) {
+    if (err && err.status === 409) {
+      // 已在其他页面签到过：同步最新状态
+      try {
+        const me = await api('/auth/me')
+        if (me.user) {
+          setUser(me.user)
+          renderNavAuth()
+        }
+      } catch {}
+    }
+    toast(err.message || '签到失败，请稍后再试', 'error')
+  } finally {
+    delete btn.dataset.busy
+  }
+  if (parseRoute().name === 'credits') await reloadRoute()
+  else if ($('right-rail')) $('right-rail').innerHTML = views.renderRightRail(currentRail)
+}
+
+async function openNotice(btn) {
+  const id = parseInt(btn.dataset.id, 10)
+  const href = btn.dataset.href || '/notifications'
+  if (Number.isInteger(id) && id > 0) {
+    try {
+      const res = await api('/me/notifications/read', { method: 'POST', body: { id } })
+      if (state.user) {
+        state.user.unread = res.unread
+        renderNavAuth()
+      }
+    } catch {}
+  }
+  if (href.startsWith('/')) navigate(href)
+}
+
+async function readAllNotices(btn) {
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  try {
+    const res = await api('/me/notifications/read', { method: 'POST', body: { all: true } })
+    if (state.user) {
+      state.user.unread = res.unread
+      renderNavAuth()
+    }
+    toast('已全部标为已读', 'success')
+    await reloadRoute()
+  } catch (err) {
+    toast(err.message || '操作失败', 'error')
+    delete btn.dataset.busy
+  }
+}
+
+function openLinkModal(link) {
+  const editing = !!(link && String(link.id || '').length)
+  const esc = (v) => escapeHtml(v == null ? '' : String(v))
+  openModal(`<div class="modal-head">
+      <span class="modal-icon">${icon('link', 18)}</span>
+      <div class="modal-head-text">
+        <h3 class="modal-title" id="modal-title">${editing ? '编辑友情链接' : '添加友情链接'}</h3>
+        <p class="modal-sub">${editing ? '修改后立即在页脚生效' : '保存后立即展示在首页页脚'}</p>
+      </div>
+      <button class="icon-btn modal-x" type="button" data-action="modal-close" aria-label="关闭">${icon('x', 16)}</button>
+    </div>
+    <form class="modal-form" id="admin-link-form" data-id="${editing ? esc(link.id) : ''}" novalidate>
+      <label class="modal-label" for="link-name">站点名称</label>
+      <input class="text-input" id="link-name" name="name" type="text" maxlength="20" value="${esc(link?.name)}" placeholder="例如：3x3 资源站" autocomplete="off">
+      <label class="modal-label" for="link-url">站点地址</label>
+      <input class="text-input" id="link-url" name="url" type="text" maxlength="300" value="${esc(link?.url)}" placeholder="https://example.com" autocomplete="off" spellcheck="false">
+      <label class="modal-label" for="link-desc">一句话描述（可选）</label>
+      <input class="text-input" id="link-desc" name="description" type="text" maxlength="60" value="${esc(link?.description)}" placeholder="例如：资源与工具分享站" autocomplete="off">
+      <label class="modal-label" for="link-sort">排序（数字越小越靠前）</label>
+      <input class="text-input" id="link-sort" name="sort" type="number" min="0" max="9999" value="${editing ? esc(link.sort) : ''}" placeholder="留空则自动排在最后">
+      <p class="form-error" id="link-error" hidden></p>
+      <div class="modal-actions">
+        <button class="btn btn-soft btn-sm" type="button" data-action="modal-close">取消</button>
+        <button class="btn btn-primary btn-sm" type="submit" id="link-submit">${icon('check', 14)}${editing ? '保存修改' : '添加友链'}</button>
+      </div>
+    </form>`)
+}
+
+function adminLinkNew() {
+  openLinkModal(null)
+}
+
+function adminLinkEdit(btn) {
+  const { id, name = '', url = '', description = '', sort = '' } = btn.dataset
+  openLinkModal({ id, name, url, description, sort })
+}
+
+async function submitLink(form) {
+  const id = form.dataset.id
+  const errEl = $('link-error')
+  if (errEl) errEl.hidden = true
+  const name = form.elements.namedItem('name').value.trim()
+  const url = form.elements.namedItem('url').value.trim()
+  const description = form.elements.namedItem('description').value.trim()
+  const sortRaw = form.elements.namedItem('sort').value.trim()
+  if (!name) return showFormError('link-error', '请填写站点名称')
+  if (!/^https?:\/\//i.test(url)) return showFormError('link-error', '站点地址需要以 http:// 或 https:// 开头')
+  const payload = { name, url, description }
+  if (sortRaw !== '') payload.sort = Number(sortRaw)
+  const btn = $('link-submit')
+  if (btn) {
+    btn.disabled = true
+    btn.textContent = '保存中…'
+  }
+  try {
+    await api(id ? `/admin/links/${encodeURIComponent(id)}` : '/admin/links', {
+      method: id ? 'PATCH' : 'POST',
+      body: payload,
+    })
+    closeModal()
+    toast(id ? '友链已更新' : '友链已添加', 'success')
+    await refreshMeta()
+    await reloadRoute()
+  } catch (err) {
+    showFormError('link-error', err.message || '保存失败，请稍后再试')
+    if (btn) {
+      btn.disabled = false
+      btn.innerHTML = `${icon('check', 14)}${id ? '保存修改' : '添加友链'}`
+    }
+  }
+}
+
+async function adminLinkDelete(btn) {
+  const { id, name = '' } = btn.dataset
+  if (!window.confirm(`确定删除友情链接「${name}」吗？删除后页脚将不再展示。`)) return
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  try {
+    await api(`/admin/links/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    toast(`已删除友链「${name}」`, 'success')
+    await refreshMeta()
+    await reloadRoute()
+  } catch (err) {
+    toast(err.message || '删除失败', 'error')
+    delete btn.dataset.busy
+  }
+}
+
+async function submitAdminSettings(form) {
+  const keys = ['site_name', 'site_tagline', 'site_summary', 'site_description', 'footer_text', 'announcement']
+  const settings = {}
+  keys.forEach((k) => {
+    const el = form.elements.namedItem(k)
+    if (el) settings[k] = el.value
+  })
+  const errEl = $('admin-settings-error')
+  if (errEl) errEl.hidden = true
+  if (!settings.site_name.trim()) return showFormError('admin-settings-error', '站点名称不能为空')
+  const btn = $('admin-settings-submit')
+  if (btn) {
+    btn.disabled = true
+    btn.textContent = '保存中…'
+  }
+  try {
+    await api('/admin/settings', { method: 'PUT', body: { settings } })
+    await refreshMeta()
+    toast('站点设置已保存并生效', 'success')
+    await reloadRoute()
+  } catch (err) {
+    showFormError('admin-settings-error', err.message || '保存失败，请稍后再试')
+  } finally {
+    if (btn) {
+      btn.disabled = false
+      btn.innerHTML = `${icon('check', 15)}保存站点设置`
+    }
+  }
+}
+
 function toggleTags(btn) {
   const card = $('tags-card')
   const body = $('tags-body')
@@ -1193,6 +1433,24 @@ function bindEvents() {
       case 'insert-hide':
         insertHide()
         break
+      case 'checkin':
+        await doCheckin(actionEl)
+        break
+      case 'notice-open':
+        await openNotice(actionEl)
+        break
+      case 'notice-read-all':
+        await readAllNotices(actionEl)
+        break
+      case 'admin-link-new':
+        adminLinkNew()
+        break
+      case 'admin-link-edit':
+        adminLinkEdit(actionEl)
+        break
+      case 'admin-link-delete':
+        await adminLinkDelete(actionEl)
+        break
       case 'admin-ban':
         adminBan(actionEl)
         break
@@ -1309,6 +1567,12 @@ function bindEvents() {
     } else if (form.id === 'admin-ban-form') {
       e.preventDefault()
       await submitBan(form)
+    } else if (form.id === 'admin-link-form') {
+      e.preventDefault()
+      await submitLink(form)
+    } else if (form.id === 'admin-settings-form') {
+      e.preventDefault()
+      await submitAdminSettings(form)
     } else if (form.id === 'settings-form') {
       e.preventDefault()
       await submitSettings(form)
@@ -1340,6 +1604,9 @@ function bindEvents() {
     } else if (e.target.id === 'settings-signature') {
       const counter = $('signature-count')
       if (counter) counter.textContent = `${e.target.value.length}/80`
+    } else if (e.target.matches && e.target.matches('[data-counter]')) {
+      const counter = $('count-' + e.target.dataset.counter)
+      if (counter) counter.textContent = `${e.target.value.length}/${e.target.maxLength}`
     }
   })
 
@@ -1385,6 +1652,7 @@ async function boot() {
 
   renderNavAuth()
   renderLeftNav()
+  applySiteSettings()
   await renderRoute()
 }
 
