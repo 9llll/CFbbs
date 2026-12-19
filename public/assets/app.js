@@ -1441,6 +1441,300 @@ async function downloadResource(btn) {
 
 /* ------------------------------ 全局事件 ------------------------------ */
 
+
+/* ------------------------------ 头像上传 ------------------------------ */
+
+const AVATAR_INPUT_MAX = 5 * 1024 * 1024
+const AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/webp']
+
+function applyAvatarState(user) {
+  if (!user) return
+  setUser(user)
+  renderNavAuth()
+  const prev = $('avatar-preview')
+  if (prev) prev.innerHTML = avatarHtml(user, 72)
+  const rm = $('avatar-remove-btn')
+  if (rm) rm.classList.toggle('is-hidden', !user.avatar)
+}
+
+function loadImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file)
+    const img = new Image()
+    img.onload = () => {
+      URL.revokeObjectURL(url)
+      resolve(img)
+    }
+    img.onerror = () => {
+      URL.revokeObjectURL(url)
+      reject(new Error('图片无法读取，请换一张试试'))
+    }
+    img.src = url
+  })
+}
+
+// 居中裁剪为 256×256 正方形，优先输出 WebP（无透明需求也兼容），不支持时退回 JPEG
+function canvasAvatarDataUrl(img) {
+  const size = 256
+  const sw = img.naturalWidth || img.width
+  const sh = img.naturalHeight || img.height
+  if (!sw || !sh) throw new Error('图片尺寸异常')
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('当前浏览器不支持图片处理')
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  const side = Math.min(sw, sh)
+  const sx = (sw - side) / 2
+  const sy = (sh - side) / 2
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size)
+  let out = canvas.toDataURL('image/webp', 0.86)
+  if (!out.startsWith('data:image/webp')) out = canvas.toDataURL('image/jpeg', 0.88)
+  return out
+}
+
+async function handleAvatarFile(input) {
+  const file = input.files && input.files[0]
+  input.value = ''
+  if (!file) return
+  if (!AVATAR_TYPES.includes(file.type)) {
+    toast('仅支持 JPG / PNG / WebP 图片', 'error')
+    return
+  }
+  if (file.size > AVATAR_INPUT_MAX) {
+    toast('图片太大了，请选择 5MB 以内的图片', 'error')
+    return
+  }
+  const pickBtn = document.querySelector('[data-action="avatar-pick"]')
+  if (pickBtn) {
+    pickBtn.disabled = true
+    pickBtn.textContent = '处理中…'
+  }
+  try {
+    const img = await loadImageFile(file)
+    const dataUrl = canvasAvatarDataUrl(img)
+    const res = await api('/me/avatar', { method: 'POST', body: { avatar: dataUrl } })
+    applyAvatarState(res.user)
+    toast('头像已更新', 'success')
+  } catch (err) {
+    toast(err.message || '头像上传失败，请稍后再试', 'error')
+  } finally {
+    if (pickBtn) {
+      pickBtn.disabled = false
+      pickBtn.innerHTML = `${icon('user-plus', 14)}上传头像`
+    }
+  }
+}
+
+async function avatarRemove(btn) {
+  if (!state.user || !state.user.avatar) return
+  if (!window.confirm('确定移除当前头像吗？移除后将恢复为用户名首字头像。')) return
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  btn.disabled = true
+  try {
+    const res = await api('/me/avatar', { method: 'DELETE' })
+    applyAvatarState(res.user)
+    toast('头像已移除', 'success')
+  } catch (err) {
+    toast(err.message || '移除失败，请稍后再试', 'error')
+  } finally {
+    btn.disabled = false
+    delete btn.dataset.busy
+  }
+}
+
+/* ------------------------------ 后台：分区与版块管理 ------------------------------ */
+
+function openSectionModal(sec) {
+  const editing = !!(sec && sec.id)
+  const esc = (v) => escapeHtml(v == null ? '' : String(v))
+  const color = /^#[0-9a-fA-F]{6}$/.test(sec?.color || '') ? sec.color : '#3b82f6'
+  openModal(`<div class="modal-head">
+      <span class="modal-icon">${icon('layers', 18)}</span>
+      <div class="modal-head-text">
+        <h3 class="modal-title" id="modal-title">${editing ? '编辑分区' : '新建分区'}</h3>
+        <p class="modal-sub">${editing ? '修改后前台左侧导航立即同步' : '分区用于对版块分组，显示在首页左侧导航'}</p>
+      </div>
+      <button class="icon-btn modal-x" type="button" data-action="modal-close" aria-label="关闭">${icon('x', 16)}</button>
+    </div>
+    <form class="modal-form" id="section-form" data-id="${editing ? esc(sec.id) : ''}" novalidate>
+      <label class="modal-label" for="section-name">分区名称</label>
+      <input class="text-input" id="section-name" name="name" type="text" maxlength="20" value="${esc(sec?.name)}" placeholder="例如：技术交流" autocomplete="off">
+      <label class="modal-label" for="section-slug">分区标识（URL 参数）</label>
+      <input class="text-input" id="section-slug" name="slug" type="text" maxlength="30" value="${esc(sec?.slug)}" placeholder="例如：tech（小写字母 / 数字 / 连字符）" autocomplete="off" spellcheck="false">
+      <div class="modal-grid-2">
+        <label class="modal-field"><span class="modal-label">主题色</span><input class="modal-color" id="section-color" name="color" type="color" value="${color}"></label>
+        <label class="modal-field"><span class="modal-label">排序（越小越靠前）</span><input class="text-input" id="section-sort" name="sort" type="number" min="0" max="9999" value="${editing ? esc(sec.sort) : ''}" placeholder="留空则排在最后"></label>
+      </div>
+      <p class="form-error" id="section-error" hidden></p>
+      <div class="modal-actions">
+        <button class="btn btn-soft btn-sm" type="button" data-action="modal-close">取消</button>
+        <button class="btn btn-primary btn-sm" type="submit" id="section-submit">${icon('check', 14)}${editing ? '保存修改' : '创建分区'}</button>
+      </div>
+    </form>`)
+}
+
+async function submitSectionForm(form) {
+  const id = form.dataset.id
+  const name = form.elements.namedItem('name').value.trim()
+  const slug = form.elements.namedItem('slug').value.trim().toLowerCase()
+  const color = form.elements.namedItem('color').value
+  const sortRaw = form.elements.namedItem('sort').value.trim()
+  if (!name) return showFormError('section-error', '请填写分区名称')
+  if (!/^[a-z0-9][a-z0-9-]{1,29}$/.test(slug)) return showFormError('section-error', '分区标识需为 2–30 位小写字母、数字或连字符，且以字母或数字开头')
+  const payload = { name, slug, color, sort: sortRaw === '' ? '' : Number(sortRaw) }
+  const btn = $('section-submit')
+  if (btn) {
+    btn.disabled = true
+    btn.textContent = '保存中…'
+  }
+  try {
+    await api(id ? `/admin/sections/${encodeURIComponent(id)}` : '/admin/sections', {
+      method: id ? 'PATCH' : 'POST',
+      body: payload,
+    })
+    closeModal()
+    toast(id ? '分区已更新' : '分区已创建', 'success')
+    await refreshMeta()
+    await reloadRoute()
+  } catch (err) {
+    showFormError('section-error', err.message || '保存失败，请稍后再试')
+    if (btn) {
+      btn.disabled = false
+      btn.innerHTML = `${icon('check', 14)}${id ? '保存修改' : '创建分区'}`
+    }
+  }
+}
+
+async function deleteSection(btn) {
+  const { id, name = '', boards = '0' } = btn.dataset
+  if (Number(boards) > 0) {
+    toast(`「${name}」下还有 ${boards} 个版块，请先删除或移走这些版块`, 'error')
+    return
+  }
+  if (!window.confirm(`确定删除分区「${name}」吗？删除后前台左侧导航不再展示该分区。`)) return
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  try {
+    await api(`/admin/sections/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    toast(`已删除分区「${name}」`, 'success')
+    await refreshMeta()
+    await reloadRoute()
+  } catch (err) {
+    toast(err.message || '删除失败', 'error')
+    delete btn.dataset.busy
+  }
+}
+
+function openBoardModal(board, sectionId) {
+  const editing = !!(board && board.id)
+  const sections = state.meta?.sections || []
+  if (!sections.length) {
+    toast('请先创建分区，再添加版块', 'info')
+    return
+  }
+  const esc = (v) => escapeHtml(v == null ? '' : String(v))
+  const currentSectionId = editing ? Number(board.sectionId) : Number(sectionId) || sections[0].id
+  const sectionOpts = sections
+    .map((sec) => `<option value="${sec.id}"${sec.id === currentSectionId ? ' selected' : ''}>${escapeHtml(sec.name)}${sec.boards?.length ? `（${sec.boards.length} 个版块）` : '（空分区）'}</option>`)
+    .join('')
+  const iconSel = board && views.BOARD_ICON_CHOICES.includes(board.icon) ? board.icon : 'chat'
+  const iconOpts = views.BOARD_ICON_CHOICES.map((k) => `<option value="${k}"${k === iconSel ? ' selected' : ''}>${k}</option>`).join('')
+  const color = /^#[0-9a-fA-F]{6}$/.test(board?.color || '') ? board.color : '#3b82f6'
+  openModal(`<div class="modal-head">
+      <span class="modal-icon">${icon('box', 18)}</span>
+      <div class="modal-head-text">
+        <h3 class="modal-title" id="modal-title">${editing ? '编辑版块' : '新建版块'}</h3>
+        <p class="modal-sub">${editing ? '修改后前台导航、发帖页与筛选立即同步' : '版块归属某个分区，发布主题时按版块选择'}</p>
+      </div>
+      <button class="icon-btn modal-x" type="button" data-action="modal-close" aria-label="关闭">${icon('x', 16)}</button>
+    </div>
+    <form class="modal-form" id="board-form" data-id="${editing ? esc(board.id) : ''}" novalidate>
+      <label class="modal-label" for="board-section">所属分区</label>
+      <select class="text-input" id="board-section" name="section_id">${sectionOpts}</select>
+      <div class="modal-grid-2">
+        <label class="modal-field"><span class="modal-label">版块名称</span><input class="text-input" id="board-name" name="name" type="text" maxlength="20" value="${esc(board?.name)}" placeholder="例如：技术问答" autocomplete="off"></label>
+        <label class="modal-field"><span class="modal-label">版块标识</span><input class="text-input" id="board-slug" name="slug" type="text" maxlength="30" value="${esc(board?.slug)}" placeholder="例如：ask" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <label class="modal-label" for="board-desc">版块说明（可选）</label>
+      <input class="text-input" id="board-desc" name="description" type="text" maxlength="80" value="${esc(board?.description)}" placeholder="一句话说明这个版块讨论什么" autocomplete="off">
+      <div class="modal-grid-3">
+        <label class="modal-field"><span class="modal-label">图标</span><select class="text-input" id="board-icon" name="icon">${iconOpts}</select></label>
+        <label class="modal-field"><span class="modal-label">主题色</span><input class="modal-color" id="board-color" name="color" type="color" value="${color}"></label>
+        <label class="modal-field"><span class="modal-label">排序</span><input class="text-input" id="board-sort" name="sort" type="number" min="0" max="9999" value="${editing ? esc(board.sort) : ''}" placeholder="留空排最后"></label>
+      </div>
+      <p class="modal-hint">${icon('info', 13)}<span>版块标识用于前台筛选与发帖提交（2–30 位小写字母 / 数字 / 连字符）；有主题的版块需先清空主题才能删除。</span></p>
+      <p class="form-error" id="board-error" hidden></p>
+      <div class="modal-actions">
+        <button class="btn btn-soft btn-sm" type="button" data-action="modal-close">取消</button>
+        <button class="btn btn-primary btn-sm" type="submit" id="board-submit">${icon('check', 14)}${editing ? '保存修改' : '创建版块'}</button>
+      </div>
+    </form>`)
+}
+
+async function submitBoardForm(form) {
+  const id = form.dataset.id
+  const sectionVal = form.elements.namedItem('section_id').value
+  const name = form.elements.namedItem('name').value.trim()
+  const slug = form.elements.namedItem('slug').value.trim().toLowerCase()
+  const description = form.elements.namedItem('description').value.trim()
+  const iconName = form.elements.namedItem('icon').value
+  const color = form.elements.namedItem('color').value
+  const sortRaw = form.elements.namedItem('sort').value.trim()
+  if (!sectionVal) return showFormError('board-error', '请选择所属分区')
+  if (!name) return showFormError('board-error', '请填写版块名称')
+  if (!/^[a-z0-9][a-z0-9-]{1,29}$/.test(slug)) return showFormError('board-error', '版块标识需为 2–30 位小写字母、数字或连字符，且以字母或数字开头')
+  const payload = {
+    section_id: Number(sectionVal), name, slug, description, icon: iconName, color,
+    sort: sortRaw === '' ? (id ? '' : undefined) : Number(sortRaw),
+  }
+  if (payload.sort === undefined) delete payload.sort
+  const btn = $('board-submit')
+  if (btn) {
+    btn.disabled = true
+    btn.textContent = '保存中…'
+  }
+  try {
+    await api(id ? `/admin/boards/${encodeURIComponent(id)}` : '/admin/boards', {
+      method: id ? 'PATCH' : 'POST',
+      body: payload,
+    })
+    closeModal()
+    toast(id ? '版块已更新' : '版块已创建', 'success')
+    await refreshMeta()
+    await reloadRoute()
+  } catch (err) {
+    showFormError('board-error', err.message || '保存失败，请稍后再试')
+    if (btn) {
+      btn.disabled = false
+      btn.innerHTML = `${icon('check', 14)}${id ? '保存修改' : '创建版块'}`
+    }
+  }
+}
+
+async function deleteBoard(btn) {
+  const { id, name = '', threads = '0' } = btn.dataset
+  if (Number(threads) > 0) {
+    toast(`「${name}」下还有 ${threads} 篇主题，不能直接删除`, 'error')
+    return
+  }
+  if (!window.confirm(`确定删除版块「${name}」吗？删除后前台导航不再展示该版块。`)) return
+  if (btn.dataset.busy) return
+  btn.dataset.busy = '1'
+  try {
+    await api(`/admin/boards/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    toast(`已删除版块「${name}」`, 'success')
+    await refreshMeta()
+    await reloadRoute()
+  } catch (err) {
+    toast(err.message || '删除失败', 'error')
+    delete btn.dataset.busy
+  }
+}
+
 function bindEvents() {
   document.addEventListener('click', async (e) => {
     // 点击弹窗遮罩关闭
@@ -1538,6 +1832,30 @@ function bindEvents() {
         break
       case 'notice-read-all':
         await readAllNotices(actionEl)
+        break
+      case 'avatar-pick':
+        $('avatar-file')?.click()
+        break
+      case 'avatar-remove':
+        await avatarRemove(actionEl)
+        break
+      case 'admin-section-new':
+        openSectionModal(null)
+        break
+      case 'admin-section-edit':
+        openSectionModal(actionEl.dataset)
+        break
+      case 'admin-section-delete':
+        await deleteSection(actionEl)
+        break
+      case 'admin-board-new':
+        openBoardModal(null, actionEl.dataset.sectionId)
+        break
+      case 'admin-board-edit':
+        openBoardModal(actionEl.dataset)
+        break
+      case 'admin-board-delete':
+        await deleteBoard(actionEl)
         break
       case 'admin-link-new':
         adminLinkNew()
@@ -1670,6 +1988,12 @@ function bindEvents() {
     } else if (form.id === 'admin-link-form') {
       e.preventDefault()
       await submitLink(form)
+    } else if (form.id === 'section-form') {
+      e.preventDefault()
+      await submitSectionForm(form)
+    } else if (form.id === 'board-form') {
+      e.preventDefault()
+      await submitBoardForm(form)
     } else if (form.id === 'admin-settings-form') {
       e.preventDefault()
       await submitAdminSettings(form)
@@ -1679,10 +2003,12 @@ function bindEvents() {
     }
   })
 
-  document.addEventListener('change', (e) => {
+  document.addEventListener('change', async (e) => {
     const target = e.target
     if (!target || !target.classList) return
-    if (target.id === 'adm-check-all') {
+    if (target.id === 'avatar-file') {
+      await handleAvatarFile(target)
+    } else if (target.id === 'adm-check-all') {
       document.querySelectorAll('.adm-check').forEach((c) => {
         c.checked = target.checked
       })

@@ -1402,6 +1402,227 @@ section('主题编辑：权限、校验与取数')
   )
 }
 
+
+/* ---------------- v1.7 头像上传 + 版块管理 ---------------- */
+const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+const TINY_PNG_URL = `data:image/png;base64,${TINY_PNG_B64}`
+
+section('头像上传与展示')
+{
+  const avUser = `头像员${stamp}`
+  const reg = await req('/api/auth/register', { method: 'POST', body: { username: avUser, password: testPass } })
+  const avCookie = reg.cookie
+  const avId = reg.data.user?.id
+  const avEnc = encodeURIComponent(avUser)
+  check('注册头像测试用户（初始无头像）', reg.status === 201 && reg.data.user?.avatar === null && reg.data.user?.credits === 0)
+
+  const anonUpload = await req('/api/me/avatar', { method: 'POST', body: { avatar: TINY_PNG_URL } })
+  const anonRemove = await req('/api/me/avatar', { method: 'DELETE' })
+  check('未登录上传 / 移除头像均 401', anonUpload.status === 401 && anonRemove.status === 401)
+
+  const bads = await Promise.all([
+    req('/api/me/avatar', { method: 'POST', cookie: avCookie, body: { avatar: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' } }),
+    req('/api/me/avatar', { method: 'POST', cookie: avCookie, body: { avatar: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' } }),
+    req('/api/me/avatar', { method: 'POST', cookie: avCookie, body: { avatar: TINY_PNG_URL.replace('image/png', 'image/jpeg') } }),
+    req('/api/me/avatar', { method: 'POST', cookie: avCookie, body: { avatar: 'data:image/png;base64,' + 'A'.repeat(420000) } }),
+    req('/api/me/avatar', { method: 'POST', cookie: avCookie, body: { avatar: '' } }),
+    req('/api/me/avatar', { method: 'POST', cookie: avCookie, body: {} }),
+  ])
+  check('非法头像（SVG / GIF / 格式不符 / 超过 300KB / 空值 / 缺参数）均 400', bads.every((r) => r.status === 400), bads.map((r) => r.status).join(','))
+  const stillNone = await req('/api/auth/me', { cookie: avCookie })
+  check('校验失败不会写入头像', stillNone.data.user?.avatar === null)
+
+  const up1 = await req('/api/me/avatar', { method: 'POST', cookie: avCookie, body: { avatar: TINY_PNG_URL } })
+  check('上传 PNG 头像成功并返回带版本号的地址', up1.status === 200 && up1.data.user?.avatar === `/api/users/${avEnc}/avatar?v=1`, JSON.stringify(up1.data.user))
+  const up2 = await req('/api/me/avatar', { method: 'POST', cookie: avCookie, body: { avatar: TINY_PNG_URL } })
+  const avUrl2 = up2.data.user?.avatar
+  check('再次上传版本号递增（缓存失效）', up2.status === 200 && avUrl2 === `/api/users/${avEnc}/avatar?v=2`)
+
+  const getRes = await fetch(BASE + avUrl2)
+  const getBuf = await getRes.arrayBuffer()
+  check(
+    '头像接口返回真实图片（类型 / 长度 / 强缓存）',
+    getRes.status === 200 && getRes.headers.get('content-type') === 'image/png' && getBuf.byteLength === 70 && getRes.headers.get('cache-control') === 'public, max-age=31536000, immutable',
+    `${getRes.status} ${getRes.headers.get('content-type')} ${getBuf.byteLength}`
+  )
+  const headRes = await fetch(BASE + avUrl2, { method: 'HEAD' })
+  check('头像接口支持 HEAD', headRes.status === 200 && headRes.headers.get('content-length') === '70')
+  const noneAvatar = await req('/api/users/' + encodeURIComponent('林深') + '/avatar')
+  check('未上传头像的用户头像接口 404', noneAvatar.status === 404)
+
+  // 展示位：主题列表 / 详情 / 回复 / 用户主页 / 通知 / 后台列表 / 积分排行
+  const avThread = await req('/api/threads', { method: 'POST', cookie: avCookie, body: { board: 'chat', title: `【冒烟测试】头像展示${stamp}`, content: '用于验证头像在主题列表、详情与回复中展示。' } })
+  const avTid = avThread.data.id
+  const avSelfReply = await req(`/api/threads/${avTid}/replies`, { method: 'POST', cookie: avCookie, body: { content: '头像测试回复，验证回复头像展示。' } })
+  await req('/api/threads/24/replies', { method: 'POST', cookie: avCookie, body: { content: '回复管理员主题，验证通知头像展示。' } })
+  const list = await req('/api/threads?q=' + encodeURIComponent(`头像展示${stamp}`))
+  check('主题列表作者带头像地址', list.data.items?.[0]?.author?.avatar === avUrl2, JSON.stringify(list.data.items?.[0]?.author))
+  const detail = await req(`/api/threads/${avTid}`)
+  check(
+    '主题详情作者与回复作者带头像地址',
+    avSelfReply.status === 201 && detail.data.thread.author?.avatar === avUrl2 && detail.data.replies?.[0]?.author?.avatar === avUrl2,
+    JSON.stringify({ a: detail.data.thread.author, r: detail.data.replies })
+  )
+  const prof = await req('/api/users/' + avEnc)
+  check('用户主页返回头像地址', prof.data.user?.avatar === avUrl2)
+  const notifAdm = await req('/api/me/notifications', { cookie: adminCookie })
+  const nAct = notifAdm.data.items?.find((n) => n.actor?.username === avUser)
+  check('通知列表的触发者带头像地址', nAct?.actor?.avatar === avUrl2, JSON.stringify(nAct))
+  const admUsers = await req('/api/admin/users?q=' + avEnc, { cookie: adminCookie })
+  check('后台用户列表带头像地址', admUsers.data.items?.[0]?.avatar === avUrl2)
+  const admThreads = await req('/api/admin/threads?q=' + encodeURIComponent(`头像展示${stamp}`), { cookie: adminCookie })
+  check('后台主题列表作者带头像地址', admThreads.data.items?.[0]?.author?.avatar === avUrl2)
+
+  const admUp = await req('/api/me/avatar', { method: 'POST', cookie: adminCookie, body: { avatar: TINY_PNG_URL } })
+  const admAvUrl = admUp.data.user?.avatar
+  const credits = await req('/api/me/credits', { cookie: adminCookie })
+  const myRank = credits.data.ranking?.find((r) => r.is_me)
+  check('积分排行带头像地址', !!admAvUrl && myRank?.avatar === admAvUrl, JSON.stringify(myRank))
+  const admRm = await req('/api/me/avatar', { method: 'DELETE', cookie: adminCookie })
+  check('移除管理员头像', admRm.status === 200 && admRm.data.user?.avatar === null)
+
+  const rm = await req('/api/me/avatar', { method: 'DELETE', cookie: avCookie })
+  const detailAfter = await req(`/api/threads/${avTid}`)
+  const oldAv = await req(avUrl2)
+  check('移除头像后恢复首字头像且旧地址 404', rm.status === 200 && rm.data.user?.avatar === null && detailAfter.data.thread.author?.avatar === null && oldAv.status === 404)
+
+  await req(`/api/threads/${avTid}`, { method: 'DELETE', cookie: avCookie })
+  const delAvUser = await req(`/api/admin/users/${avId}`, { method: 'DELETE', cookie: adminCookie })
+  const goneUser = await req('/api/users/' + avEnc)
+  check('删除头像测试用户后其头像与主页不可访问', delAvUser.status === 200 && goneUser.status === 404)
+}
+
+section('版块与分区管理')
+{
+  const meta0 = await req('/api/meta')
+  const base = meta0.data.stats
+  const pmUser = `版块员${stamp}`
+  const regPm = await req('/api/auth/register', { method: 'POST', body: { username: pmUser, password: testPass } })
+  const pmCookie = regPm.cookie
+  const pmId = regPm.data.user?.id
+
+  const boardsRes = await req('/api/admin/boards', { cookie: adminCookie })
+  check(
+    'GET /admin/boards 返回 4 分区 / 12 版块',
+    boardsRes.status === 200 && boardsRes.data.sections?.length === 4 && boardsRes.data.board_total === 12 && boardsRes.data.sections.every((s) => Array.isArray(s.boards)),
+    JSON.stringify({ s: boardsRes.data.sections?.length, b: boardsRes.data.board_total })
+  )
+  const anonBoards = await req('/api/admin/boards')
+  const userBoards = await req('/api/admin/boards', { cookie: pmCookie })
+  const userCreateSec = await req('/api/admin/sections', { method: 'POST', cookie: pmCookie, body: { name: '越权', slug: 'hack-sec' } })
+  const userCreateBoard = await req('/api/admin/boards', { method: 'POST', cookie: pmCookie, body: { section_id: 1, name: '越权', slug: 'hack-board' } })
+  const userPatchSec = await req('/api/admin/sections/1', { method: 'PATCH', cookie: pmCookie, body: { name: '越权' } })
+  const userDelSec = await req('/api/admin/sections/1', { method: 'DELETE', cookie: pmCookie })
+  check(
+    '未登录 401 / 普通用户访问与修改分区版块均 403',
+    anonBoards.status === 401 && userBoards.status === 403 && userCreateSec.status === 403 && userCreateBoard.status === 403 && userPatchSec.status === 403 && userDelSec.status === 403,
+    [anonBoards.status, userBoards.status, userCreateSec.status, userCreateBoard.status, userPatchSec.status, userDelSec.status].join(',')
+  )
+
+  const secSlug = `v17s${stamp}`
+  const badSec = await Promise.all([
+    req('/api/admin/sections', { method: 'POST', cookie: adminCookie, body: { name: '', slug: 'valid-slug' } }),
+    req('/api/admin/sections', { method: 'POST', cookie: adminCookie, body: { name: '测试', slug: 'Bad Slug' } }),
+    req('/api/admin/sections', { method: 'POST', cookie: adminCookie, body: { name: '测试', slug: 'a' } }),
+    req('/api/admin/sections', { method: 'POST', cookie: adminCookie, body: { name: '测试', slug: 'valid-slug-2', color: 'red' } }),
+    req('/api/admin/sections', { method: 'POST', cookie: adminCookie, body: { name: '测试', slug: 'valid-slug-3', sort: 10000 } }),
+  ])
+  check('新建分区校验（空名 / 非法标识 / 过短标识 / 非法颜色 / 越界排序）均 400', badSec.every((r) => r.status === 400), badSec.map((r) => r.status).join(','))
+  const createSec = await req('/api/admin/sections', { method: 'POST', cookie: adminCookie, body: { name: `测试分区${stamp}`, slug: secSlug, color: '#10b981' } })
+  const secId = createSec.data.section?.id
+  check('新建分区成功并自动排到最后', createSec.status === 201 && secId > 0 && createSec.data.section.color === '#10b981' && createSec.data.section.sort >= 4, JSON.stringify(createSec.data.section))
+  const dupSec = await req('/api/admin/sections', { method: 'POST', cookie: adminCookie, body: { name: '重复分区', slug: secSlug } })
+  check('分区标识重复返回 409', dupSec.status === 409)
+
+  const secPatchEmpty = await req(`/api/admin/sections/${secId}`, { method: 'PATCH', cookie: adminCookie, body: {} })
+  const secPatchDup = await req(`/api/admin/sections/${secId}`, { method: 'PATCH', cookie: adminCookie, body: { slug: 'tech' } })
+  const secPatch404 = await req('/api/admin/sections/999999', { method: 'PATCH', cookie: adminCookie, body: { name: '不存在' } })
+  check('分区编辑：空修改 400 / 标识冲突 409 / 不存在 404', secPatchEmpty.status === 400 && secPatchDup.status === 409 && secPatch404.status === 404, [secPatchEmpty.status, secPatchDup.status, secPatch404.status].join(','))
+  const newSecName = `分区改名${stamp}`
+  const secPatch = await req(`/api/admin/sections/${secId}`, { method: 'PATCH', cookie: adminCookie, body: { name: newSecName, color: '#8b5cf6', sort: 9 } })
+  check('编辑分区名称 / 颜色 / 排序成功', secPatch.status === 200 && secPatch.data.section?.name === newSecName && secPatch.data.section.color === '#8b5cf6' && secPatch.data.section.sort === 9, JSON.stringify(secPatch.data.section))
+
+  const boardSlug = `v17b${stamp}`
+  const badBoard = await Promise.all([
+    req('/api/admin/boards', { method: 'POST', cookie: adminCookie, body: { name: '无分区', slug: 'no-sec-board' } }),
+    req('/api/admin/boards', { method: 'POST', cookie: adminCookie, body: { section_id: 999999, name: '坏分区', slug: 'bad-sec-board' } }),
+    req('/api/admin/boards', { method: 'POST', cookie: adminCookie, body: { section_id: secId, name: '', slug: 'empty-name-board' } }),
+    req('/api/admin/boards', { method: 'POST', cookie: adminCookie, body: { section_id: secId, name: '坏标识', slug: 'Bad_Board' } }),
+    req('/api/admin/boards', { method: 'POST', cookie: adminCookie, body: { section_id: secId, name: '坏颜色', slug: 'bad-color-board', color: 'blue' } }),
+    req('/api/admin/boards', { method: 'POST', cookie: adminCookie, body: { section_id: secId, name: '坏图标', slug: 'bad-icon-board', icon: 'not-an-icon' } }),
+    req('/api/admin/boards', { method: 'POST', cookie: adminCookie, body: { section_id: secId, name: '坏排序', slug: 'bad-sort-board', sort: -1 } }),
+  ])
+  check('新建版块校验（缺分区 / 分区不存在 / 空名 / 非法标识 / 非法颜色 / 非法图标 / 越界排序）均 400', badBoard.every((r) => r.status === 400), badBoard.map((r) => r.status).join(','))
+  const dupBoard = await req('/api/admin/boards', { method: 'POST', cookie: adminCookie, body: { section_id: secId, name: '重复版块', slug: 'cloudflare' } })
+  check('版块标识重复返回 409', dupBoard.status === 409)
+  const createBoard = await req('/api/admin/boards', { method: 'POST', cookie: adminCookie, body: { section_id: secId, name: `测试版块${stamp}`, slug: boardSlug, description: '用于验证后台版块管理', icon: 'code', color: '#f59e0b' } })
+  const boardId = createBoard.data.board?.id
+  check('新建版块成功（默认排到最后）', createBoard.status === 201 && boardId > 0 && createBoard.data.board.icon === 'code' && createBoard.data.board.color === '#f59e0b' && createBoard.data.board.threads === 0 && createBoard.data.board.sort >= 4, JSON.stringify(createBoard.data.board))
+
+  const metaAfter = await req('/api/meta')
+  const secInMeta = metaAfter.data.sections?.find((s) => s.id === secId)
+  const boardInMeta = secInMeta?.boards?.find((b) => b.id === boardId)
+  check('前台 /meta 立即出现新分区与版块', !!secInMeta && secInMeta.name === newSecName && secInMeta.color === '#8b5cf6' && boardInMeta?.slug === boardSlug && boardInMeta.description === '用于验证后台版块管理' && boardInMeta.thread_count === 0)
+
+  const boardPatchBad = await Promise.all([
+    req(`/api/admin/boards/${boardId}`, { method: 'PATCH', cookie: adminCookie, body: {} }),
+    req(`/api/admin/boards/${boardId}`, { method: 'PATCH', cookie: adminCookie, body: { icon: 'bad' } }),
+    req(`/api/admin/boards/${boardId}`, { method: 'PATCH', cookie: adminCookie, body: { slug: 'cloudflare' } }),
+    req(`/api/admin/boards/${boardId}`, { method: 'PATCH', cookie: adminCookie, body: { section_id: 999999 } }),
+    req('/api/admin/boards/999999', { method: 'PATCH', cookie: adminCookie, body: { name: '不存在' } }),
+  ])
+  check(
+    '版块编辑：空修改 / 非法图标 400、标识冲突 409、分区不存在 400、版块不存在 404',
+    boardPatchBad[0].status === 400 && boardPatchBad[1].status === 400 && boardPatchBad[2].status === 409 && boardPatchBad[3].status === 400 && boardPatchBad[4].status === 404,
+    boardPatchBad.map((r) => r.status).join(',')
+  )
+
+  const boardNewName = `版块改名${stamp}`
+  const boardPatch = await req(`/api/admin/boards/${boardId}`, { method: 'PATCH', cookie: adminCookie, body: { name: boardNewName, description: '更新后的版块说明', icon: 'flame', color: '#ef4444', sort: 2 } })
+  check(
+    '编辑版块名称 / 说明 / 图标 / 颜色 / 排序成功',
+    boardPatch.status === 200 && boardPatch.data.board?.name === boardNewName && boardPatch.data.board.icon === 'flame' && boardPatch.data.board.color === '#ef4444' && boardPatch.data.board.sort === 2 && boardPatch.data.board.description === '更新后的版块说明',
+    JSON.stringify(boardPatch.data.board)
+  )
+  const moveAway = await req(`/api/admin/boards/${boardId}`, { method: 'PATCH', cookie: adminCookie, body: { section_id: 1 } })
+  const metaMoved = await req('/api/meta')
+  const inSec1 = metaMoved.data.sections.find((s) => s.id === 1)?.boards?.some((b) => b.id === boardId)
+  const moveBack = await req(`/api/admin/boards/${boardId}`, { method: 'PATCH', cookie: adminCookie, body: { section_id: secId } })
+  check('版块可跨分区移动', moveAway.status === 200 && moveAway.data.board?.section_id === 1 && inSec1 === true && moveBack.status === 200 && moveBack.data.board?.section_id === secId)
+
+  const pmThread = await req('/api/threads', { method: 'POST', cookie: pmCookie, body: { board: boardSlug, title: `【冒烟测试】新版块发帖${stamp}`, content: '在新创建并改名后的版块下发帖，验证导航筛选与详情。' } })
+  const pmTid = pmThread.data.id
+  const pmDetail = await req(`/api/threads/${pmTid}`)
+  const byBoardNew = await req('/api/threads?board=' + boardSlug)
+  const bySecNew = await req('/api/threads?section=' + secSlug)
+  check(
+    '新分区 / 新改名版块可直接发帖并按版块、分区筛选命中',
+    pmThread.status === 201 && pmDetail.status === 200 && pmDetail.data.thread.board?.name === boardNewName && pmDetail.data.thread.board.icon === 'flame' && pmDetail.data.thread.board.color === '#ef4444' && pmDetail.data.thread.board.section?.name === newSecName && byBoardNew.data.total === 1 && bySecNew.data.total === 1,
+    JSON.stringify(pmDetail.data.thread?.board)
+  )
+
+  const delNonEmptyBoard = await req(`/api/admin/boards/${boardId}`, { method: 'DELETE', cookie: adminCookie })
+  const delNonEmptySec = await req(`/api/admin/sections/${secId}`, { method: 'DELETE', cookie: adminCookie })
+  check('有主题的版块与含版块的分区均不可删除（400）', delNonEmptyBoard.status === 400 && delNonEmptySec.status === 400, `${delNonEmptyBoard.status},${delNonEmptySec.status}`)
+
+  await req(`/api/threads/${pmTid}`, { method: 'DELETE', cookie: pmCookie })
+  const delBoard = await req(`/api/admin/boards/${boardId}`, { method: 'DELETE', cookie: adminCookie })
+  const delBoardAgain = await req(`/api/admin/boards/${boardId}`, { method: 'DELETE', cookie: adminCookie })
+  const delSec = await req(`/api/admin/sections/${secId}`, { method: 'DELETE', cookie: adminCookie })
+  const delSecAgain = await req(`/api/admin/sections/${secId}`, { method: 'DELETE', cookie: adminCookie })
+  check('清空主题后可删除版块与分区（重复删除 404）', delBoard.status === 200 && delBoardAgain.status === 404 && delSec.status === 200 && delSecAgain.status === 404, [delBoard.status, delBoardAgain.status, delSec.status, delSecAgain.status].join(','))
+
+  const metaEnd = await req('/api/meta')
+  const boardsEnd = await req('/api/admin/boards', { cookie: adminCookie })
+  const delPm = await req(`/api/admin/users/${pmId}`, { method: 'DELETE', cookie: adminCookie })
+  const metaFinal = await req('/api/meta')
+  check(
+    '删除后分区 / 版块 / 主题 / 用户统计恢复基线',
+    metaEnd.data.sections?.length === 4 && boardsEnd.data.board_total === 12 && delPm.status === 200 && metaFinal.data.stats.threads === base.threads && metaFinal.data.stats.users === base.users && metaFinal.data.stats.replies === base.replies,
+    JSON.stringify({ s: metaEnd.data.sections?.length, b: boardsEnd.data.board_total, end: metaFinal.data.stats, base })
+  )
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`)
 if (fail) {
   console.log('失败项：')

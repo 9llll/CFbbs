@@ -71,8 +71,13 @@ export function avatarHtml(user, size = 24, extraClass = '') {
   const name = (user && user.username) || '?'
   const ch = Array.from(name.trim())[0] || '?'
   const color = (user && user.color) || '#3b82f6'
+  const avatar = user && typeof user.avatar === 'string' && user.avatar ? user.avatar : ''
   const fontSize = Math.max(10, Math.round(size * 0.46))
-  return `<span class="avatar ${extraClass}" style="width:${size}px;height:${size}px;font-size:${fontSize}px;background:${escapeHtml(color)};color:${readableText(color)}" aria-hidden="true">${escapeHtml(ch.toUpperCase())}</span>`
+  // 已上传头像时在首字底色上叠加图片层：图片加载失败会自行移除，露出首字兜底
+  const img = avatar
+    ? `<img class="avatar-img" src="${escapeHtml(avatar)}" alt="" loading="lazy" decoding="async" onerror="this.remove()">`
+    : ''
+  return `<span class="avatar${avatar ? ' avatar-has-img' : ''}${extraClass ? ' ' + extraClass : ''}" style="width:${size}px;height:${size}px;font-size:${fontSize}px;background:${escapeHtml(color)};color:${readableText(color)}" aria-hidden="true">${escapeHtml(ch.toUpperCase())}${img}</span>`
 }
 
 export function roleBadge(role) {

@@ -141,7 +141,10 @@ export function rowToListItem(r) {
       icon: r.board_icon,
       section: { name: r.section_name, slug: r.section_slug, color: r.section_color },
     },
-    author: { username: r.author_username, color: r.author_color, role: r.author_role },
+    author: {
+      username: r.author_username, color: r.author_color, role: r.author_role,
+      avatar: avatarUrlFor({ username: r.author_username, avatar_has: r.author_has_avatar, avatar_ver: r.author_avatar_ver }),
+    },
   }
 }
 
@@ -153,9 +156,18 @@ export const THREAD_LIST_SELECT = `
          t.views, t.likes, t.replies_count, t.created_at, t.last_reply_at,
          b.name AS board_name, b.slug AS board_slug, b.color AS board_color, b.icon AS board_icon,
          s.name AS section_name, s.slug AS section_slug, s.color AS section_color,
-         u.username AS author_username, u.color AS author_color, u.role AS author_role
+         u.username AS author_username, u.color AS author_color, u.role AS author_role,
+         (u.avatar IS NOT NULL) AS author_has_avatar, u.avatar_ver AS author_avatar_ver
   FROM threads t
   JOIN boards b ON b.id = t.board_id
   JOIN sections s ON s.id = b.section_id
   JOIN users u ON u.id = t.user_id
 `
+
+// 用户头像地址：仅在已上传头像时返回带版本号的接口地址（数据存在 users.avatar，查询时用 avatar_has 标记避免取大字段）
+export function avatarUrlFor(row) {
+  if (!row) return null
+  const has = row.avatar_has !== undefined ? row.avatar_has : row.avatar
+  if (!has) return null
+  return `/api/users/${encodeURIComponent(row.username)}/avatar?v=${Number(row.avatar_ver) || 0}`
+}

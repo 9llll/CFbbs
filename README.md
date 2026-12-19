@@ -3,7 +3,7 @@
 一个部署在 **Cloudflare Pages + D1** 上的轻量论坛。前端是无构建的纯静态 SPA，后端是 Pages Functions（单一路由），数据存放在 D1（SQLite）。界面布局参考 [www.3x3.top](https://www.3x3.top/) 的 Fuwari 风格：悬浮圆角导航栏、三栏布局（分区导航 / 主题卡片流 / 个人信息栏）、蓝白配色并支持深色模式。
 
 - 线上地址：<https://cfbbs-ada.pages.dev>
-- 当前版本：**v1.6**（主题发布后可编辑 + 阅读页信息层级优化）
+- 当前版本：**v1.7**（用户头像上传 + 后台分区 / 版块管理）
 - 源码仓库：<https://github.com/9llll/CFbbs>
 - Cloudflare Pages 项目：`cfbbs`（生产分支 `main`）
 - D1 数据库：`cfbbs-db`（绑定名 `DB`，区域 APAC）
@@ -21,7 +21,7 @@
 - **投票帖**：发帖时可附加投票（2–8 个选项，支持单选 / 多选，选项去重、每项 ≤ 40 字）；主题页展示投票卡片、票数进度条与参与人数，登录用户可投票 / 改投 / 覆盖多选（已锁定主题不可投票）；列表项带「投票」标记
 - **回复可见**：发帖编辑器一键插入 `[hide]…[/hide]`；服务端对未解锁访客将区块替换为占位标记（响应中绝不包含隐藏原文），作者、管理员与已回复该主题的用户可见；回复后自动解锁
 - **收藏与关注**：主题页收藏 / 取消收藏，导航账号菜单与抽屉入口进入「我的收藏」（卡片 / 列表视图切换、分页）；用户主页可关注 / 取消关注，显示粉丝与关注数、签名档与封禁状态
-- **个人设置**（`/settings`）：修改个人简介（≤ 120 字）与签名档（≤ 80 字，展示于主题正文底部、回复与用户主页）
+- **个人设置**（`/settings`）：上传 / 移除头像（v1.7），修改个人简介（≤ 120 字）与签名档（≤ 80 字，展示于主题正文底部、回复与用户主页）
 - 回复编辑器支持表情选择器（40 个常用表情一键插入），编辑 / 预览工具条内含「回复可见」按钮
 - 全局搜索（标题 + 正文）、用户主页（资料、主题、最近回复）
 - RSS（`/feed.xml`）、站点地图（`/sitemap.xml`）、`robots.txt`，页面标题随路由变化
@@ -43,6 +43,15 @@
 - 主题卡片 / 列表视图显示资源标记（`资源 · 直接下载` / `资源 · N 积分` / `资源 · 回复下载`）；主题页展示资源卡片（图标色条 + 标题 / 下载方式与价格 / 资源名 / 说明 / 状态说明，右侧为操作按钮与下载次数；按钮：立即下载 / 已兑换 · 立即下载 / 支付 N 积分下载 / 回复后下载 / 登录后 xx / 去签到赚积分）；回复下载未解锁时回复编辑器给出提示
 - 级联清理：删除主题（含后台批量删除）或删除用户时同步清理其资源、解锁记录与下载记录；删除资源主题不影响双方已产生的积分流水
 
+**头像与版块管理（v1.7）**
+- **头像上传**：个人设置页选择 JPG / PNG / WebP 图片（原图 ≤ 5MB），浏览器自动居中裁成 256×256 并压缩为 WebP（不支持时退回 JPEG）后提交；服务端再校验 data URL 格式、真实文件头与 ≤ 300KB 体积，存入 `users.avatar`
+- 头像接口 `GET /api/users/:username/avatar?v=<版本>` 返回真实图片与强缓存头（上传 / 移除都会让 `avatar_ver` 自增使旧地址失效）；所有用户对象（主题列表、主题详情、回复、用户主页、通知、积分排行、后台列表、导航与抽屉）统一返回 `avatar` 地址，未上传时回退为用户名首字彩色头像
+- 可一键移除头像恢复首字头像；删除用户时头像随用户行一并清理
+- **版块管理**（`/admin?tab=boards`）：新增后台「版块管理」模块，按分区卡片展示全部版块（图标、名称、标识、说明、主题数、排序），支持新建 / 编辑 / 删除**分区**（名称 ≤ 20 字、标识 2–30 位小写字母数字连字符、主题色、排序）与**版块**（所属分区、名称、标识、说明 ≤ 80 字、图标、主题色、排序），版块可跨分区移动
+- 校验：名称必填、标识格式与唯一性（冲突 409）、颜色需为 `#RRGGBB`、排序 0–9999、图标白名单校验、版块所属分区必须存在；所有接口仅管理员可用（未登录 401、普通用户 403）
+- 删除保护：有主题的版块、含版块的分区均不可删除（返回 400 并提示数量），避免误删内容
+- 保存后 `/api/meta` 立即同步：前台左侧导航、首页筛选、发帖页版块选择、编辑页只读版块同步更新，无需重新部署
+
 **主题编辑（v1.6）**
 - 主题发布后，作者本人与管理员可进入 `/t/:id/edit` 再次编辑：标题（4–80 字）、正文（Markdown，≤ 20000 字）、标签（≤ 5 个）、封面链接，以及附加资源（可修改名称 / 下载地址 / 下载方式 / 价格 / 说明，原本没有资源的主题也可在编辑时新增资源）
 - 资源下载地址在编辑页不回显；留空提交表示保持原地址不变，填写新的 `http(s)://` 地址则替换。暂不支持移除已附加的资源（可改为「直接下载」）
@@ -54,16 +63,17 @@
 **账号与发帖**
 - 注册 / 登录 / 退出，HttpOnly + SameSite=Lax 会话 Cookie（30 天），PBKDF2-SHA256（100000 次迭代）密码哈希
 - 发布主题：选择版块、标题（4–80 字）、正文（Markdown，支持编辑 / 预览切换、插入回复可见区块）、标签（最多 5 个）、可选封面链接、可选投票（单选 / 多选）、可选资源下载（直接 / 积分 / 回复下载）；发布后可进入 `/t/:id/edit` 再次编辑（见「主题编辑」）
-- 个人设置：修改个人简介与签名档
+- 个人设置：上传 / 移除头像，修改个人简介与签名档
 - 删除自己的主题 / 回复（管理员可删任意内容）；管理员可置顶、加精、锁定主题
 
 **管理后台（`/admin`，仅管理员）**
 - 顶部导航的账号下拉菜单在管理员登录时会出现「管理后台」入口；未登录访问会跳转登录，普通用户访问返回无权限页面，所有 `/api/admin/*` 接口服务端二次校验角色
-- 独立后台布局：隐藏前台分区与右侧栏，使用专属侧边导航（站点概览 / 主题管理 / 回复管理 / 用户管理 / 站点设置，带内容数量）与内容区，移动端自动折叠为横向标签条
+- 独立后台布局：隐藏前台分区与右侧栏，使用专属侧边导航（站点概览 / 主题管理 / 回复管理 / 用户管理 / 版块管理 / 站点设置，带内容数量）与内容区，移动端自动折叠为横向标签条
 - **站点概览**：七项实时统计（主题 / 回复 / 用户 / 管理员 / 封禁用户 / 点赞 / 篇均回复，含今日新增，按北京时间）、近 7 天发帖与回复柱状趋势、内容状态卡片（置顶 / 精华 / 锁定 / 零回复，可点击直达对应筛选列表）、最新主题、最新回复与新注册用户
 - **主题管理**：按状态筛选（全部 / 置顶 / 精华 / 锁定 / 零回复，带数量）、按标题或作者搜索、分页；行内可一键置顶 / 加精 / 锁定 / 删除；勾选多篇后可在批量栏批量置顶、加精、锁定（按钮会根据所选主题状态在「置顶 / 取消置顶」等之间切换）或批量删除（级联清理回复、标签与点赞）
 - **回复管理**：全部回复列表（内容摘要、所属主题与楼层、作者、点赞数、时间），支持按回复内容、主题标题或用户名搜索、分页，可跳转原帖或直接删除（删除后自动重排楼层并校正回复数）
 - **用户管理（含小黑屋）**：按状态筛选（全部 / 管理员 / 普通用户 / 已封禁，带数量）、按用户名搜索、分页；可设为管理员 / 取消管理员（不能取消自己的身份，且始终保留至少一名管理员）、重置用户密码（自动生成 10 位随机密码或手动填写，保存后立即清空该用户全部会话）、**封禁 / 解除封禁**（可选 1 / 3 / 7 / 30 天或永久，填写原因；封禁立即清空该用户全部会话，旧会话与登录均被拒绝并返回封禁原因，用户主页显示封禁横幅；不能封禁管理员或自己）、删除用户（同时清理其全部主题、回复、点赞、收藏、关注、投票、积分流水、签到、通知与会话，并重排受影响主题的回复楼层）
+- **版块管理**（`/admin?tab=boards`，v1.7）：分区与版块的新增 / 编辑 / 删除，支持图标与主题色选择、排序、跨分区移动；有内容的版块与含版块的分区禁止删除，保存后前台即时生效
 - **站点设置**（`/admin?tab=settings`，v1.4）：集中配置 6 项站点信息——站点名称（≤ 20 字，必填）、站点标语（≤ 30 字）、站点简介（≤ 60 字，右栏资料卡）、页脚版权（≤ 120 字）、全站公告（≤ 200 字，留空不显示）、SEO 描述（≤ 160 字，写入 `meta description` 与 RSS），带实时字数统计，保存后前台立即生效（导航品牌、标题、公告条、页脚、RSS 同步更新）
 - **友情链接管理**：在站点设置页新增 / 编辑 / 删除页脚友链（名称 ≤ 20 字必填、地址需为 `http(s)://`、描述 ≤ 60 字、排序 0–9999，留空自动排到最后），保存后页脚立即更新
 
@@ -115,10 +125,11 @@ cfbbs/
 │  ├─ migrate-v1.4.sql         # 升级到 v1.4 的增量迁移（积分、签到、通知、站点设置、友情链接）
 │  ├─ migrate-v1.5.sql         # 升级到 v1.5 的增量迁移（资源下载、积分解锁、下载记录）
 │  ├─ migrate-v1.6.sql         # 升级到 v1.6 的增量迁移（主题最后编辑时间 edited_at）
+│  ├─ migrate-v1.7.sql         # 升级到 v1.7 的增量迁移（用户头像 avatar / avatar_ver）
 │  └─ seed.sql                 # 演示数据（先 DELETE 再 INSERT，可重复执行）
 ├─ scripts/
 │  ├─ gen-seed.mjs             # 生成 db/seed.sql
-│  ├─ smoke-test.mjs           # 接口冒烟测试（341 项）
+│  ├─ smoke-test.mjs           # 接口冒烟测试（378 项）
 │  └─ set-password.mjs         # 重置账号密码
 ├─ wrangler.toml               # Pages 配置 + D1 绑定
 └─ .github/workflows/deploy.yml# 可选：push 即自动部署
@@ -126,7 +137,7 @@ cfbbs/
 
 ## 数据表
 
-`users`（含 `signature`、`banned_until`、`ban_reason`、`credits`）、`sections`、`boards`、`threads`（含 `edited_at` 最后编辑时间）、`thread_tags`、`replies`、`likes`、`sessions`、`favorites`、`follows`、`polls`、`poll_options`、`poll_votes`、`checkins`（每日签到，主键 `(user_id, day)` 保证每天一次）、`credit_logs`（积分流水）、`notifications`（站内通知）、`settings`（站点设置键值对）、`friend_links`（友情链接）、`thread_resources`（主题资源下载，`mode` 为 `direct` / `credits` / `reply`，`thread_id` 唯一）、`resource_unlocks`（积分下载解锁记录，主键 `(resource_id, user_id)`）、`resource_downloads`（资源下载记录，`user_id = 0` 表示游客），索引与约束见 `db/schema.sql`。
+`users`（含 `signature`、`banned_until`、`ban_reason`、`credits`、`avatar` 头像 data URL 与 `avatar_ver` 版本号）、`sections`、`boards`、`threads`（含 `edited_at` 最后编辑时间）、`thread_tags`、`replies`、`likes`、`sessions`、`favorites`、`follows`、`polls`、`poll_options`、`poll_votes`、`checkins`（每日签到，主键 `(user_id, day)` 保证每天一次）、`credit_logs`（积分流水）、`notifications`（站内通知）、`settings`（站点设置键值对）、`friend_links`（友情链接）、`thread_resources`（主题资源下载，`mode` 为 `direct` / `credits` / `reply`，`thread_id` 唯一）、`resource_unlocks`（积分下载解锁记录，主键 `(resource_id, user_id)`）、`resource_downloads`（资源下载记录，`user_id = 0` 表示游客），索引与约束见 `db/schema.sql`。
 
 ## 本地开发
 
@@ -154,6 +165,7 @@ npx wrangler d1 execute cfbbs-db --remote --file=db/migrate-v1.3.sql
 npx wrangler d1 execute cfbbs-db --remote --file=db/migrate-v1.4.sql
 npx wrangler d1 execute cfbbs-db --remote --file=db/migrate-v1.5.sql
 npx wrangler d1 execute cfbbs-db --remote --file=db/migrate-v1.6.sql
+npx wrangler d1 execute cfbbs-db --remote --file=db/migrate-v1.7.sql
 
 # 1. 初始化线上 D1（首次或需要重置数据时执行；会清空并重建演示数据）
 npm run db:remote
@@ -187,7 +199,10 @@ npm run deploy
 | POST | `/resources/:id/download` | 下载资源并返回 `{ url, name, mode, charged, downloads, credits? }`（下载次数 +1）：`direct` 游客可下；`reply` 需登录且回复过本帖，否则 401 / 403（`reason: 'login' \| 'reply'`）；`credits` 需登录，首次兑换扣买家 `cost` 积分并转给作者（双方各记一条积分流水，解锁永久有效），余额不足 400（`reason: 'credits'`、`credits`、`cost`）；作者与管理员免费；资源不存在 404 |
 | DELETE | `/replies/:id` | 删除回复（作者或管理员；级联删除该回复产生的通知） |
 | POST | `/replies/:id/like` | 回复点赞 / 取消（回复作者 +1 积分，取消不扣回） |
-| GET | `/users/:username` | 用户资料（含签名档、封禁状态、积分、粉丝 / 关注数、关注状态）、主题、最近回复 |
+| GET | `/users/:username` | 用户资料（含头像 `avatar`、签名档、封禁状态、积分、粉丝 / 关注数、关注状态）、主题、最近回复 |
+| GET | `/users/:username/avatar` | 用户头像图片（公开；带 `?v=` 时返回 `Cache-Control: immutable`，未上传或不存在 404，支持 HEAD） |
+| POST | `/me/avatar` | 上传头像（登录）：`{ avatar: "data:image/(png\|jpeg\|webp);base64,..." }`，≤ 300KB 且文件头与声明格式一致；返回 `{ ok, user }`（含新头像地址与版本） |
+| DELETE | `/me/avatar` | 移除头像（登录），恢复首字头像并递增版本号 |
 | POST | `/users/:username/follow` | 关注 / 取消关注（登录；新关注时给被关注者发 `follow` 通知） |
 | GET | `/me/favorites` | 我的收藏列表：`page`（登录） |
 | POST | `/me/checkin` | 每日签到（登录，每个自然日一次）：返回 `{ ok, reward, streak, credits, checked_in_today }`，重复签到 409 |
@@ -209,6 +224,13 @@ npm run deploy
 | POST | `/admin/users/:id/unban` | 解除封禁（管理员） |
 | POST | `/admin/users/:id/password` | 重置用户密码：`{ password }`（6–72 位），同时清空该用户全部会话（管理员） |
 | DELETE | `/admin/users/:id` | 删除用户及其全部内容（含积分流水、签到、通知；管理员） |
+| GET | `/admin/boards` | 分区与版块总览：`{ sections: [{ id, name, slug, color, sort, board_count, thread_count, boards: [{ id, section_id, name, slug, description, icon, color, sort, threads }] }], section_total, board_total }`（管理员） |
+| POST | `/admin/sections` | 新建分区：`{ name, slug, color?, sort? }`（标识 2–30 位小写字母 / 数字 / 连字符，重复 409；管理员） |
+| PATCH | `/admin/sections/:id` | 编辑分区（支持部分字段；管理员） |
+| DELETE | `/admin/sections/:id` | 删除空分区（分区下仍有版块时 400；管理员） |
+| POST | `/admin/boards` | 新建版块：`{ section_id, name, slug, description?, icon?, color?, sort? }`（图标需在白名单内；管理员） |
+| PATCH | `/admin/boards/:id` | 编辑版块 / 移动分区（支持部分字段；管理员） |
+| DELETE | `/admin/boards/:id` | 删除空版块（版块下仍有主题时 400；管理员） |
 | GET | `/admin/settings` | 获取站点设置与全部友链：`{ settings, links }`（管理员） |
 | PUT | `/admin/settings` | 保存站点设置：`{ settings: { site_name?, site_tagline?, site_summary?, footer_text?, announcement?, site_description? } }`，按字段上限裁剪，未知键忽略，`site_name` 不能为空（管理员） |
 | POST | `/admin/links` | 新增友链：`{ name, url, description?, sort? }`，未传 `sort` 时自动排到最后（管理员） |

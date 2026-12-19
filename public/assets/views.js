@@ -1116,13 +1116,23 @@ export function renderSettings() {
       <h1 class="head-title">个人设置</h1>
       <span class="head-meta">资料会展示在你的主页、主题与回复中</span>
     </div>
-    <div class="settings-profile">
-      ${avatarHtml(me, 46)}
-      <div class="settings-profile-text">
-        <b>${escapeHtml(me.username)}</b>
-        <span>${roleBadge(me.role)}${me.role === 'admin' ? '管理员' : '社区成员'} · ${fmtDate(me.created_at)} 加入</span>
+    <div class="settings-profile settings-profile-avatar">
+      <div class="avatar-edit">
+        <div class="avatar-edit-preview" id="avatar-preview">${avatarHtml(me, 72)}</div>
+        <div class="avatar-edit-body">
+          <div class="avatar-edit-text">
+            <b>${escapeHtml(me.username)}</b>
+            <span>${roleBadge(me.role)}${me.role === 'admin' ? '管理员' : '社区成员'} · ${fmtDate(me.created_at)} 加入</span>
+          </div>
+          <div class="avatar-edit-actions">
+            <button class="btn btn-primary btn-sm" type="button" data-action="avatar-pick">${icon('user-plus', 14)}上传头像</button>
+            <button class="btn btn-soft btn-sm${me.avatar ? '' : ' is-hidden'}" type="button" data-action="avatar-remove" id="avatar-remove-btn">${icon('trash', 14)}移除头像</button>
+            <input type="file" id="avatar-file" accept="image/png,image/jpeg,image/webp" hidden>
+            <a class="btn btn-soft btn-sm" href="${u}" data-link>${icon('user', 14)}查看主页</a>
+          </div>
+          <span class="avatar-edit-hint">支持 JPG / PNG / WebP（原图 ≤ 5MB），会自动居中裁成 256×256 并压缩后保存</span>
+        </div>
       </div>
-      <a class="btn btn-soft btn-sm" href="${u}" data-link>${icon('user', 14)}查看主页</a>
     </div>
     <form class="settings-form" id="settings-form" novalidate>
       <label class="field">
@@ -1302,6 +1312,7 @@ const ADMIN_TABS = [
   { key: 'threads', label: '主题管理', icon: 'message-square', href: '/admin?tab=threads' },
   { key: 'replies', label: '回复管理', icon: 'message-circle', href: '/admin?tab=replies' },
   { key: 'users', label: '用户管理', icon: 'users', href: '/admin?tab=users' },
+  { key: 'boards', label: '版块管理', icon: 'layers', href: '/admin?tab=boards' },
   { key: 'settings', label: '站点设置', icon: 'settings', href: '/admin?tab=settings' },
 ]
 
@@ -1326,9 +1337,10 @@ function adminGreeting() {
 
 function adminShell(tab, head, bodyHtml) {
   const s = state.meta?.stats || {}
-  const navCounts = { threads: s.threads, replies: s.replies, users: s.users }
+  const boardTotal = (state.meta?.sections || []).reduce((a, sec) => a + (sec.boards?.length || 0), 0)
+  const navCounts = { threads: s.threads, replies: s.replies, users: s.users, boards: boardTotal }
   const items = ADMIN_TABS.map((t) => {
-    const badge = ['threads', 'replies', 'users'].includes(t.key)
+    const badge = ['threads', 'replies', 'users', 'boards'].includes(t.key)
       ? `<span class="adm-nav-count">${compactNumber(navCounts[t.key] ?? 0)}</span>`
       : ''
     return `<a class="adm-nav-item${t.key === tab ? ' active' : ''}" href="${t.href}" data-link${t.key === tab ? ' aria-current="page"' : ''}>${icon(t.icon, 16)}<span class="adm-nav-label">${t.label}</span>${badge}</a>`
@@ -1932,6 +1944,82 @@ async function renderAdminSettings() {
   return { head, body }
 }
 
+
+/* ================================ 版块管理 ================================ */
+
+export const BOARD_ICON_CHOICES = [
+  'chat', 'message-circle', 'message-square', 'code', 'package', 'box', 'book', 'download', 'flame', 'sparkles',
+  'tag', 'link', 'globe', 'cloud', 'server', 'layers', 'coffee', 'help', 'flag', 'crown', 'settings', 'shield',
+  'zap', 'key', 'pen-line', 'filter', 'bar-chart', 'trophy', 'gift', 'megaphone', 'at-sign', 'bookmark',
+  'smile', 'reply', 'home', 'inbox', 'user', 'users', 'clock', 'eye', 'pin', 'lock', 'thumbs-up', 'share', 'search',
+]
+
+async function renderAdminBoards() {
+  const data = await api('/admin/boards')
+  const sections = data.sections || []
+  const boardTotal = data.board_total ?? sections.reduce((a, sec) => a + sec.boards.length, 0)
+  const threadTotal = sections.reduce((a, sec) => a + (sec.thread_count || 0), 0)
+
+  const sectionHtml = sections
+    .map((sec) => {
+      const boardRows = sec.boards.length
+        ? sec.boards
+            .map(
+              (b) => `<div class="adm-board-row">
+          <span class="adm-board-icon" style="--bc:${escapeHtml(b.color)}">${icon(b.icon, 17)}</span>
+          <div class="adm-board-main">
+            <div class="adm-board-name-line">
+              <b class="adm-board-name">${escapeHtml(b.name)}</b>
+              <code class="adm-slug">${escapeHtml(b.slug)}</code>
+              <span class="adm-board-threads">${b.threads} 篇主题</span>
+              <span class="adm-board-sort">排序 ${b.sort}</span>
+            </div>
+            ${b.description ? `<span class="adm-board-desc">${escapeHtml(b.description)}</span>` : '<span class="adm-board-desc muted">还没有版块说明</span>'}
+          </div>
+          <div class="adm-actions">
+            <button class="mini-btn" type="button" data-action="admin-board-edit" data-id="${b.id}" data-section-id="${b.section_id}" data-name="${escapeHtml(b.name)}" data-slug="${escapeHtml(b.slug)}" data-description="${escapeHtml(b.description || '')}" data-icon="${escapeHtml(b.icon)}" data-color="${escapeHtml(b.color)}" data-sort="${b.sort}" data-threads="${b.threads}">${icon('pencil', 13)}<span>编辑</span></button>
+            <button class="mini-btn danger" type="button" data-action="admin-board-delete" data-id="${b.id}" data-name="${escapeHtml(b.name)}" data-threads="${b.threads}">${icon('trash', 13)}<span>删除</span></button>
+          </div>
+        </div>`
+            )
+            .join('')
+        : `<div class="adm-board-empty">${icon('box', 15)}<span>该分区还没有版块，点击右上角「新建版块」添加第一个版块。</span></div>`
+
+      return `<section class="card adm-section-card">
+        <div class="card-head adm-section-head">
+          <span class="adm-section-dot" style="background:${escapeHtml(sec.color)}"></span>
+          <h2 class="head-title">${escapeHtml(sec.name)}</h2>
+          <code class="adm-slug">${escapeHtml(sec.slug)}</code>
+          <span class="head-meta">${sec.boards.length} 个版块 · ${sec.thread_count} 篇主题 · 排序 ${sec.sort}</span>
+          <div class="adm-section-actions">
+            <button class="mini-btn" type="button" data-action="admin-section-edit" data-id="${sec.id}" data-name="${escapeHtml(sec.name)}" data-slug="${escapeHtml(sec.slug)}" data-color="${escapeHtml(sec.color)}" data-sort="${sec.sort}">${icon('pencil', 13)}<span>编辑分区</span></button>
+            <button class="mini-btn danger" type="button" data-action="admin-section-delete" data-id="${sec.id}" data-name="${escapeHtml(sec.name)}" data-boards="${sec.boards.length}">${icon('trash', 13)}<span>删除分区</span></button>
+            <button class="btn btn-primary btn-sm" type="button" data-action="admin-board-new" data-section-id="${sec.id}">${icon('plus', 14)}新建版块</button>
+          </div>
+        </div>
+        <div class="adm-board-list">${boardRows}</div>
+      </section>`
+    })
+    .join('')
+
+  const head = {
+    title: '版块管理',
+    sub: `共 ${data.section_total ?? sections.length} 个分区 · ${boardTotal} 个版块 · ${threadTotal} 篇主题 · 修改后前台导航与发帖页立即生效`,
+    actions: `<button class="btn btn-primary btn-sm" type="button" data-action="admin-section-new">${icon('plus', 14)}新建分区</button>`,
+  }
+
+  const body = sections.length
+    ? `<div class="adm-boards-wrap">${sectionHtml}</div>`
+    : `<section class="card feed">${emptyState(
+        'layers',
+        '还没有分区',
+        '先创建一个分区，再在分区下添加版块，前台左侧导航与发帖页会自动同步。',
+        `<button class="btn btn-primary btn-sm" type="button" data-action="admin-section-new">${icon('plus', 14)}新建分区</button>`
+      )}</section>`
+
+  return { head, body }
+}
+
 export async function renderAdmin({ query }) {
   if (!state.user || state.user.role !== 'admin') return renderAdminForbidden()
   const tabParam = query?.get('tab') || 'overview'
@@ -1940,6 +2028,7 @@ export async function renderAdmin({ query }) {
   if (tab === 'threads') view = await renderAdminThreads(query)
   else if (tab === 'replies') view = await renderAdminReplies(query)
   else if (tab === 'users') view = await renderAdminUsers(query)
+  else if (tab === 'boards') view = await renderAdminBoards()
   else if (tab === 'settings') view = await renderAdminSettings()
   else view = await renderAdminOverview()
   const label = (ADMIN_TABS.find((t) => t.key === tab) || ADMIN_TABS[0]).label

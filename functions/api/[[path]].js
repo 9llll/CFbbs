@@ -4,7 +4,7 @@ import { json, fail, readBody, isSameOrigin } from '../_lib/http.js'
 import { hashPassword, verifyPassword, createSession, getSessionUser, destroySession, isBanActive } from '../_lib/auth.js'
 import {
   USERNAME_RE, pickColor, cleanText, cleanLine, normalizeTags, pageParam, isValidHttpUrl,
-  rowToListItem, THREAD_LIST_SELECT, stripMarkdown, settingsFromRows,
+  rowToListItem, THREAD_LIST_SELECT, stripMarkdown, settingsFromRows, avatarUrlFor,
 } from '../_lib/util.js'
 
 const PAGE_SIZE = 12
@@ -32,6 +32,7 @@ function publicUser(u) {
   return {
     id: u.id, username: u.username, role: u.role, color: u.color, bio: u.bio,
     signature: u.signature || '', credits: u.credits ?? 0, created_at: u.created_at,
+    avatar: avatarUrlFor(u),
   }
 }
 
@@ -287,7 +288,7 @@ async function handleCredits(env, url, user) {
     env.DB.prepare('SELECT id, delta, reason, created_at FROM credit_logs WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?')
       .bind(user.id, limit, (safePage - 1) * limit)
       .all(),
-    env.DB.prepare('SELECT id, username, color, role, credits FROM users ORDER BY credits DESC, id ASC LIMIT 10').all(),
+    env.DB.prepare('SELECT id, username, color, role, credits, (avatar IS NOT NULL) AS avatar_has, avatar_ver FROM users ORDER BY credits DESC, id ASC LIMIT 10').all(),
     env.DB.prepare('SELECT credits FROM users WHERE id = ?').bind(user.id).first(),
   ])
   const credits = creditRow?.credits ?? 0
@@ -307,6 +308,7 @@ async function handleCredits(env, url, user) {
     },
     ranking: (rankRes.results || []).map((r, i) => ({
       rank: i + 1, id: r.id, username: r.username, color: r.color, role: r.role, credits: r.credits, is_me: r.id === user.id,
+      avatar: avatarUrlFor(r),
     })),
     logs: {
       items: (logsRes.results || []).map((l) => ({ id: l.id, delta: l.delta, reason: l.reason, created_at: l.created_at })),
@@ -329,6 +331,7 @@ async function handleNotifications(env, url, user) {
     env.DB.prepare(
       `SELECT n.id, n.type, n.thread_id, n.reply_id, n.content, n.is_read, n.created_at,
               a.username AS actor_username, a.color AS actor_color, a.role AS actor_role,
+              (a.avatar IS NOT NULL) AS actor_has_avatar, a.avatar_ver AS actor_avatar_ver,
               t.title AS thread_title
        FROM notifications n
        LEFT JOIN users a ON a.id = n.actor_id
@@ -344,7 +347,9 @@ async function handleNotifications(env, url, user) {
     items: (listRes.results || []).map((n) => ({
       id: n.id, type: n.type, thread_id: n.thread_id, reply_id: n.reply_id, content: n.content || '',
       is_read: !!n.is_read, created_at: n.created_at, thread_title: n.thread_title || '',
-      actor: n.actor_username ? { username: n.actor_username, color: n.actor_color, role: n.actor_role } : null,
+      actor: n.actor_username
+        ? { username: n.actor_username, color: n.actor_color, role: n.actor_role, avatar: avatarUrlFor({ username: n.actor_username, avatar_has: n.actor_has_avatar, avatar_ver: n.actor_avatar_ver }) }
+        : null,
     })),
     unread: unreadRow?.c ?? 0,
     page: safePage,
@@ -478,7 +483,7 @@ async function handleMeta(env) {
               b.icon AS board_icon, b.color AS board_color,
               (SELECT COUNT(*) FROM threads t WHERE t.board_id = b.id) AS thread_count
        FROM sections s LEFT JOIN boards b ON b.section_id = s.id
-       ORDER BY s.sort ASC, b.sort ASC`
+       ORDER BY s.sort ASC, s.id ASC, b.sort ASC, b.id ASC`
     ).all(),
     env.DB.prepare(
       `SELECT (SELECT COUNT(*) FROM threads) AS threads,
@@ -585,7 +590,7 @@ async function handleGetThread(env, request, id, url) {
             b.name AS board_name, b.slug AS board_slug, b.color AS board_color, b.icon AS board_icon, b.description AS board_description,
             s.name AS section_name, s.slug AS section_slug, s.color AS section_color,
             u.username AS author_username, u.color AS author_color, u.role AS author_role, u.bio AS author_bio,
-            u.signature AS author_signature
+            u.signature AS author_signature, (u.avatar IS NOT NULL) AS author_has_avatar, u.avatar_ver AS author_avatar_ver
      FROM threads t
      JOIN boards b ON b.id = t.board_id
      JOIN sections s ON s.id = b.section_id
@@ -660,7 +665,7 @@ async function handleGetThread(env, request, id, url) {
 
   const repliesRes = await env.DB.prepare(
     `SELECT r.id, r.floor, r.content, r.quote_username, r.likes, r.created_at, r.user_id,
-            u.username, u.color, u.role, u.signature,
+            u.username, u.color, u.role, u.signature, (u.avatar IS NOT NULL) AS avatar_has, u.avatar_ver,
             EXISTS(SELECT 1 FROM likes l WHERE l.user_id = ? AND l.target_type = 'reply' AND l.target_id = r.id) AS liked
      FROM replies r JOIN users u ON u.id = r.user_id
      WHERE r.thread_id = ? ORDER BY r.floor ASC`
@@ -703,6 +708,7 @@ async function handleGetThread(env, request, id, url) {
       author: {
         username: row.author_username, color: row.author_color, role: row.author_role, bio: row.author_bio || '',
         signature: row.author_signature || '', stats: authorStats,
+        avatar: avatarUrlFor({ username: row.author_username, avatar_has: row.author_has_avatar, avatar_ver: row.author_avatar_ver }),
       },
       liked: !!liked,
     },
@@ -715,7 +721,7 @@ async function handleGetThread(env, request, id, url) {
       created_at: r.created_at,
       liked: !!r.liked,
       is_op: r.username === row.author_username,
-      author: { username: r.username, color: r.color, role: r.role, signature: r.signature || '' },
+      author: { username: r.username, color: r.color, role: r.role, signature: r.signature || '', avatar: avatarUrlFor(r) },
     })),
   })
 }
@@ -995,18 +1001,20 @@ async function handleAdminOverview(env) {
       .first(),
     env.DB.prepare(
       `SELECT t.id, t.title, t.is_pinned, t.is_essence, t.is_locked, t.replies_count, t.created_at,
-              b.name AS board_name, b.color AS board_color, u.username AS author_username, u.color AS author_color
+              b.name AS board_name, b.color AS board_color, u.username AS author_username, u.color AS author_color,
+              (u.avatar IS NOT NULL) AS author_has_avatar, u.avatar_ver AS author_avatar_ver
        FROM threads t JOIN boards b ON b.id = t.board_id JOIN users u ON u.id = t.user_id
        ORDER BY t.created_at DESC, t.id DESC LIMIT 6`
     ).all(),
     env.DB.prepare(
-      `SELECT u.id, u.username, u.role, u.color, u.created_at,
+      `SELECT u.id, u.username, u.role, u.color, u.created_at, (u.avatar IS NOT NULL) AS avatar_has, u.avatar_ver,
               (SELECT COUNT(*) FROM threads t WHERE t.user_id = u.id) AS threads,
               (SELECT COUNT(*) FROM replies r WHERE r.user_id = u.id) AS replies
        FROM users u ORDER BY u.created_at DESC, u.id DESC LIMIT 6`
     ).all(),
     env.DB.prepare(
-      `SELECT r.id, r.content, r.created_at, r.thread_id, r.floor, u.username, u.color, t.title AS thread_title
+      `SELECT r.id, r.content, r.created_at, r.thread_id, r.floor, u.username, u.color, t.title AS thread_title,
+              (u.avatar IS NOT NULL) AS avatar_has, u.avatar_ver
        FROM replies r JOIN users u ON u.id = r.user_id JOIN threads t ON t.id = r.thread_id
        ORDER BY r.created_at DESC, r.id DESC LIMIT 6`
     ).all(),
@@ -1066,15 +1074,15 @@ async function handleAdminOverview(env) {
     recentThreads: (recentThreadsRes.results || []).map((r) => ({
       id: r.id, title: r.title, is_pinned: !!r.is_pinned, is_essence: !!r.is_essence, is_locked: !!r.is_locked,
       replies_count: r.replies_count, created_at: r.created_at, board_name: r.board_name, board_color: r.board_color,
-      author: { username: r.author_username, color: r.author_color },
+      author: { username: r.author_username, color: r.author_color, avatar: avatarUrlFor({ username: r.author_username, avatar_has: r.author_has_avatar, avatar_ver: r.author_avatar_ver }) },
     })),
     recentUsers: (recentUsersRes.results || []).map((u) => ({
       id: u.id, username: u.username, role: u.role, color: u.color, created_at: u.created_at,
-      threads: u.threads, replies: u.replies,
+      threads: u.threads, replies: u.replies, avatar: avatarUrlFor(u),
     })),
     recentReplies: (recentRepliesRes.results || []).map((r) => ({
       id: r.id, thread_id: r.thread_id, thread_title: r.thread_title, floor: r.floor,
-      excerpt: cleanText(r.content, 80), created_at: r.created_at, author: { username: r.username, color: r.color },
+      excerpt: cleanText(r.content, 80), created_at: r.created_at, author: { username: r.username, color: r.color, avatar: avatarUrlFor(r) },
     })),
   })
 }
@@ -1120,7 +1128,8 @@ async function handleAdminThreads(env, url) {
     env.DB.prepare(
       `SELECT t.id, t.title, t.is_pinned, t.is_essence, t.is_locked, t.views, t.likes, t.replies_count, t.created_at,
               b.name AS board_name, b.slug AS board_slug, b.color AS board_color,
-              u.username AS author_username, u.color AS author_color
+              u.username AS author_username, u.color AS author_color,
+              (u.avatar IS NOT NULL) AS author_has_avatar, u.avatar_ver AS author_avatar_ver
        ${from} ${whereSql} ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`
     )
       .bind(...searchBinds, limit, (safePage - 1) * limit)
@@ -1133,7 +1142,7 @@ async function handleAdminThreads(env, url) {
       id: r.id, title: r.title, is_pinned: !!r.is_pinned, is_essence: !!r.is_essence, is_locked: !!r.is_locked,
       views: r.views, likes: r.likes, replies_count: r.replies_count, created_at: r.created_at,
       board: { name: r.board_name, slug: r.board_slug, color: r.board_color },
-      author: { username: r.author_username, color: r.author_color },
+      author: { username: r.author_username, color: r.author_color, avatar: avatarUrlFor({ username: r.author_username, avatar_has: r.author_has_avatar, avatar_ver: r.author_avatar_ver }) },
     })),
     counts: {
       all: countsRow?.all_count ?? 0,
@@ -1216,7 +1225,8 @@ async function handleAdminReplies(env, url) {
   const safePage = Math.min(page, pages)
   const listRes = await env.DB.prepare(
     `SELECT r.id, r.thread_id, r.floor, r.content, r.likes, r.quote_username, r.created_at,
-            t.title AS thread_title, u.username AS author_username, u.color AS author_color, u.role AS author_role
+            t.title AS thread_title, u.username AS author_username, u.color AS author_color, u.role AS author_role,
+            (u.avatar IS NOT NULL) AS author_has_avatar, u.avatar_ver AS author_avatar_ver
      ${from} ${whereSql} ORDER BY r.created_at DESC, r.id DESC LIMIT ? OFFSET ?`
   )
     .bind(...binds, limit, (safePage - 1) * limit)
@@ -1231,7 +1241,7 @@ async function handleAdminReplies(env, url) {
       likes: r.likes,
       created_at: r.created_at,
       thread: { id: r.thread_id, title: r.thread_title },
-      author: { username: r.author_username, color: r.author_color, role: r.author_role },
+      author: { username: r.author_username, color: r.author_color, role: r.author_role, avatar: avatarUrlFor({ username: r.author_username, avatar_has: r.author_has_avatar, avatar_ver: r.author_avatar_ver }) },
     })),
     page: safePage,
     pages,
@@ -1284,7 +1294,7 @@ async function handleAdminUsers(env, url) {
       .first(),
     env.DB.prepare(
       `SELECT u.id, u.username, u.role, u.color, u.bio, u.signature, u.banned_until, u.ban_reason,
-              u.created_at, u.last_seen_at,
+              u.created_at, u.last_seen_at, (u.avatar IS NOT NULL) AS avatar_has, u.avatar_ver,
               (SELECT COUNT(*) FROM threads t WHERE t.user_id = u.id) AS threads,
               (SELECT COUNT(*) FROM replies r WHERE r.user_id = u.id) AS replies
        FROM users u ${whereSql} ORDER BY u.id ASC LIMIT ? OFFSET ?`
@@ -1298,6 +1308,7 @@ async function handleAdminUsers(env, url) {
       const banned = isBanActive(u.banned_until, now)
       return {
         id: u.id, username: u.username, role: u.role, color: u.color, bio: u.bio || '', signature: u.signature || '',
+        avatar: avatarUrlFor(u),
         created_at: u.created_at, last_seen_at: u.last_seen_at || u.created_at,
         threads: u.threads, replies: u.replies,
         banned,
@@ -1505,7 +1516,7 @@ async function handleCreateReply(env, request, id, user) {
         created_at: now,
         liked: false,
         is_op: false,
-        author: { username: user.username, color: user.color, role: user.role, signature: user.signature || '' },
+        author: { username: user.username, color: user.color, role: user.role, signature: user.signature || '', avatar: avatarUrlFor(user) },
       },
     },
     201
@@ -1664,7 +1675,7 @@ async function handleMyFavorites(env, url, user) {
 
 async function handleGetUser(env, request, username) {
   const now = Math.floor(Date.now() / 1000)
-  const u = await env.DB.prepare('SELECT id, username, role, color, bio, signature, credits, banned_until, ban_reason, created_at FROM users WHERE username = ?')
+  const u = await env.DB.prepare('SELECT id, username, role, color, bio, signature, credits, banned_until, ban_reason, created_at, (avatar IS NOT NULL) AS avatar_has, avatar_ver FROM users WHERE username = ?')
     .bind(username)
     .first()
   if (!u) return fail('用户不存在', 404)
@@ -1748,7 +1759,7 @@ async function handleRegister(env, request) {
     {
       ok: true,
       user: {
-        id, username, role: 'user', color: pickColor(username), bio: '', signature: '', credits: 0,
+        id, username, role: 'user', color: pickColor(username), bio: '', signature: '', credits: 0, avatar: null,
         created_at: now, unread: 0, checked_in_today: false, checkin_streak: 0,
       },
     },
@@ -1792,8 +1803,315 @@ async function handleUpdateMe(env, request, user) {
   }
   if (!changed) return fail('没有需要更新的内容')
   await env.DB.prepare('UPDATE users SET bio = ?, signature = ? WHERE id = ?').bind(next.bio, next.signature, user.id).run()
-  const fresh = await env.DB.prepare('SELECT id, username, role, color, bio, signature, credits, created_at FROM users WHERE id = ?').bind(user.id).first()
+  const fresh = await env.DB.prepare('SELECT id, username, role, color, bio, signature, credits, created_at, (avatar IS NOT NULL) AS avatar_has, avatar_ver FROM users WHERE id = ?').bind(user.id).first()
   return json({ ok: true, user: await buildMe(env, fresh) })
+}
+
+
+/* ------------------------------- 头像上传 ------------------------------- */
+
+const AVATAR_MAX_BYTES = 300 * 1024
+const AVATAR_DATA_RE = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/
+
+function decodeBase64(b64) {
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return bytes
+}
+
+// 校验头像 data URL：仅 JPG / PNG / WebP、体积 ≤ 300KB，并按文件头确认内容与声明格式一致
+function parseAvatarDataUrl(input) {
+  if (typeof input !== 'string' || !input.trim()) return { error: '请选择要上传的图片' }
+  const text = input.trim()
+  const m = text.match(AVATAR_DATA_RE)
+  if (!m) return { error: '仅支持 JPG / PNG / WebP 图片' }
+  if (text.length > Math.ceil((AVATAR_MAX_BYTES * 4) / 3) + 64) return { error: '头像图片过大，请压缩到 300KB 以内' }
+  let bytes
+  try {
+    bytes = decodeBase64(m[2])
+  } catch {
+    return { error: '图片数据无法解析，请重新选择' }
+  }
+  if (!bytes.length) return { error: '图片数据为空' }
+  if (bytes.length > AVATAR_MAX_BYTES) return { error: '头像图片过大，请压缩到 300KB 以内' }
+  const mime = m[1]
+  const isPng = bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+  const isJpg = bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+  const isWebp = bytes.length > 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  if (!{ 'image/png': isPng, 'image/jpeg': isJpg, 'image/webp': isWebp }[mime]) {
+    return { error: '图片内容与格式不符，请上传真实的 JPG / PNG / WebP 图片' }
+  }
+  return { value: { mime, dataUrl: text } }
+}
+
+async function loadMeUser(env, id) {
+  const row = await env.DB.prepare(
+    'SELECT id, username, role, color, bio, signature, credits, created_at, (avatar IS NOT NULL) AS avatar_has, avatar_ver FROM users WHERE id = ?'
+  ).bind(id).first()
+  return row ? await buildMe(env, row) : null
+}
+
+async function handleUploadAvatar(env, request, user) {
+  const body = await readBody(request)
+  const parsed = parseAvatarDataUrl(body.avatar)
+  if (parsed.error) return fail(parsed.error)
+  await env.DB.prepare('UPDATE users SET avatar = ?, avatar_ver = avatar_ver + 1 WHERE id = ?').bind(parsed.value.dataUrl, user.id).run()
+  return json({ ok: true, user: await loadMeUser(env, user.id) })
+}
+
+async function handleRemoveAvatar(env, user) {
+  await env.DB.prepare('UPDATE users SET avatar = NULL, avatar_ver = avatar_ver + 1 WHERE id = ?').bind(user.id).run()
+  return json({ ok: true, user: await loadMeUser(env, user.id) })
+}
+
+async function handleGetAvatar(env, username, headOnly, hasVersion) {
+  const row = await env.DB.prepare('SELECT avatar FROM users WHERE username = ?').bind(username).first()
+  const m = row && typeof row.avatar === 'string' ? row.avatar.match(AVATAR_DATA_RE) : null
+  if (!m) return fail('还没有上传头像', 404)
+  let bytes
+  try {
+    bytes = decodeBase64(m[2])
+  } catch {
+    return fail('头像数据损坏', 404)
+  }
+  return new Response(headOnly ? null : bytes, {
+    status: 200,
+    headers: {
+      'content-type': m[1],
+      'content-length': String(bytes.length),
+      'cache-control': hasVersion ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
+      'x-content-type-options': 'nosniff',
+    },
+  })
+}
+
+/* ------------------------------- 分区与版块管理 ------------------------------- */
+
+const SLUG_FIELD_RE = /^[a-z0-9][a-z0-9-]{1,29}$/
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
+const DEFAULT_ACCENT = '#3b82f6'
+const BOARD_ICONS = [
+  'chat', 'message-circle', 'message-square', 'code', 'package', 'box', 'book', 'download', 'flame', 'sparkles',
+  'tag', 'link', 'globe', 'cloud', 'server', 'layers', 'coffee', 'help', 'flag', 'crown', 'settings', 'shield',
+  'zap', 'key', 'pen-line', 'filter', 'bar-chart', 'trophy', 'gift', 'megaphone', 'at-sign', 'bookmark',
+  'smile', 'reply', 'home', 'inbox', 'user', 'users', 'clock', 'eye', 'pin', 'lock', 'thumbs-up', 'share', 'search',
+]
+
+function parseSortValue(value) {
+  if (value === undefined || value === null || value === '') return null
+  const n = Number(value)
+  if (!Number.isInteger(n) || n < 0 || n > 9999) return NaN
+  return n
+}
+
+function parseAccentColor(value) {
+  if (value === undefined || value === null || value === '') return ''
+  const v = String(value).trim()
+  if (!HEX_COLOR_RE.test(v)) return null
+  return v.toLowerCase()
+}
+
+async function handleAdminBoards(env) {
+  const [secRes, boardRes] = await Promise.all([
+    env.DB.prepare('SELECT id, name, slug, color, sort FROM sections ORDER BY sort ASC, id ASC').all(),
+    env.DB.prepare(
+      `SELECT b.id, b.section_id, b.name, b.slug, b.description, b.icon, b.color, b.sort,
+              (SELECT COUNT(*) FROM threads t WHERE t.board_id = b.id) AS threads
+       FROM boards b ORDER BY b.sort ASC, b.id ASC`
+    ).all(),
+  ])
+  const boards = boardRes.results || []
+  const sections = (secRes.results || []).map((sec) => {
+    const list = boards
+      .filter((b) => b.section_id === sec.id)
+      .map((b) => ({ id: b.id, section_id: b.section_id, name: b.name, slug: b.slug, description: b.description || '', icon: b.icon || 'chat', color: b.color, sort: b.sort, threads: b.threads }))
+    return {
+      id: sec.id, name: sec.name, slug: sec.slug, color: sec.color, sort: sec.sort,
+      board_count: list.length, thread_count: list.reduce((a, b) => a + (b.threads || 0), 0), boards: list,
+    }
+  })
+  return json({ sections, section_total: sections.length, board_total: boards.length })
+}
+
+async function handleAdminCreateSection(env, request) {
+  const body = await readBody(request)
+  const name = cleanLine(body.name || '', 20)
+  if (!name) return fail('请填写分区名称')
+  const slug = cleanLine(body.slug || '', 30).toLowerCase()
+  if (!SLUG_FIELD_RE.test(slug)) return fail('分区标识需为 2–30 位小写字母、数字或连字符，且以字母或数字开头')
+  const colorParsed = parseAccentColor(body.color)
+  if (colorParsed === null) return fail('分区颜色需为 #RRGGBB 格式')
+  const color = colorParsed || DEFAULT_ACCENT
+  let sort = parseSortValue(body.sort)
+  if (Number.isNaN(sort)) return fail('排序需为 0–9999 的整数')
+  const dup = await env.DB.prepare('SELECT id FROM sections WHERE slug = ?').bind(slug).first()
+  if (dup) return fail('这个分区标识已被使用，换一个试试', 409)
+  if (sort === null) {
+    const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(sort), 0) AS m FROM sections').first()
+    sort = (maxRow?.m ?? 0) + 1
+  }
+  const res = await env.DB.prepare('INSERT INTO sections (name, slug, color, sort) VALUES (?, ?, ?, ?)').bind(name, slug, color, sort).run()
+  return json({ ok: true, section: { id: res.meta.last_row_id, name, slug, color, sort, board_count: 0, thread_count: 0, boards: [] } }, 201)
+}
+
+async function handleAdminUpdateSection(env, request, id) {
+  const existing = await env.DB.prepare('SELECT id, name, slug, color, sort FROM sections WHERE id = ?').bind(id).first()
+  if (!existing) return fail('分区不存在', 404)
+  const body = await readBody(request)
+  const next = { name: existing.name, slug: existing.slug, color: existing.color, sort: existing.sort }
+  let changed = false
+  if (body.name !== undefined) {
+    const name = cleanLine(body.name, 20)
+    if (!name) return fail('请填写分区名称')
+    next.name = name
+    changed = true
+  }
+  if (body.slug !== undefined) {
+    const slug = cleanLine(body.slug, 30).toLowerCase()
+    if (!SLUG_FIELD_RE.test(slug)) return fail('分区标识需为 2–30 位小写字母、数字或连字符，且以字母或数字开头')
+    if (slug !== existing.slug) {
+      const dup = await env.DB.prepare('SELECT id FROM sections WHERE slug = ? AND id != ?').bind(slug, id).first()
+      if (dup) return fail('这个分区标识已被使用，换一个试试', 409)
+    }
+    next.slug = slug
+    changed = true
+  }
+  if (body.color !== undefined) {
+    const color = parseAccentColor(body.color)
+    if (color === null) return fail('分区颜色需为 #RRGGBB 格式')
+    next.color = color || existing.color
+    changed = true
+  }
+  if (body.sort !== undefined) {
+    const sort = parseSortValue(body.sort)
+    if (Number.isNaN(sort)) return fail('排序需为 0–9999 的整数')
+    next.sort = sort === null ? existing.sort : sort
+    changed = true
+  }
+  if (!changed) return fail('没有需要修改的内容')
+  await env.DB.prepare('UPDATE sections SET name = ?, slug = ?, color = ?, sort = ? WHERE id = ?')
+    .bind(next.name, next.slug, next.color, next.sort, id)
+    .run()
+  return json({ ok: true, section: { id, ...next } })
+}
+
+async function handleAdminDeleteSection(env, id) {
+  const existing = await env.DB.prepare('SELECT id FROM sections WHERE id = ?').bind(id).first()
+  if (!existing) return fail('分区不存在', 404)
+  const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM boards WHERE section_id = ?').bind(id).first()
+  if ((cnt?.c ?? 0) > 0) return fail(`该分区下还有 ${cnt.c} 个版块，请先删除或移走这些版块后再删除分区`)
+  await env.DB.prepare('DELETE FROM sections WHERE id = ?').bind(id).run()
+  return json({ ok: true })
+}
+
+async function handleAdminCreateBoard(env, request) {
+  const body = await readBody(request)
+  const sectionId = parseInt(body.section_id, 10)
+  if (!Number.isInteger(sectionId) || sectionId <= 0) return fail('请选择所属分区')
+  const sec = await env.DB.prepare('SELECT id FROM sections WHERE id = ?').bind(sectionId).first()
+  if (!sec) return fail('所属分区不存在')
+  const name = cleanLine(body.name || '', 20)
+  if (!name) return fail('请填写版块名称')
+  const slug = cleanLine(body.slug || '', 30).toLowerCase()
+  if (!SLUG_FIELD_RE.test(slug)) return fail('版块标识需为 2–30 位小写字母、数字或连字符，且以字母或数字开头')
+  const description = cleanLine(body.description || '', 80)
+  if (body.icon !== undefined && body.icon !== null && body.icon !== '' && !BOARD_ICONS.includes(body.icon)) {
+    return fail('请选择有效的版块图标')
+  }
+  const icon = BOARD_ICONS.includes(body.icon) ? body.icon : 'chat'
+  const colorParsed = parseAccentColor(body.color)
+  if (colorParsed === null) return fail('版块颜色需为 #RRGGBB 格式')
+  const color = colorParsed || DEFAULT_ACCENT
+  let sort = parseSortValue(body.sort)
+  if (Number.isNaN(sort)) return fail('排序需为 0–9999 的整数')
+  const dup = await env.DB.prepare('SELECT id FROM boards WHERE slug = ?').bind(slug).first()
+  if (dup) return fail('这个版块标识已被使用，换一个试试', 409)
+  if (sort === null) {
+    const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(sort), 0) AS m FROM boards').first()
+    sort = (maxRow?.m ?? 0) + 1
+  }
+  const res = await env.DB.prepare(
+    'INSERT INTO boards (section_id, name, slug, description, icon, color, sort) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  )
+    .bind(sectionId, name, slug, description, icon, color, sort)
+    .run()
+  return json({ ok: true, board: { id: res.meta.last_row_id, section_id: sectionId, name, slug, description, icon, color, sort, threads: 0 } }, 201)
+}
+
+async function handleAdminUpdateBoard(env, request, id) {
+  const existing = await env.DB.prepare(
+    'SELECT id, section_id, name, slug, description, icon, color, sort FROM boards WHERE id = ?'
+  ).bind(id).first()
+  if (!existing) return fail('版块不存在', 404)
+  const body = await readBody(request)
+  const next = {
+    section_id: existing.section_id, name: existing.name, slug: existing.slug,
+    description: existing.description || '', icon: existing.icon || 'chat', color: existing.color, sort: existing.sort,
+  }
+  let changed = false
+  if (body.section_id !== undefined) {
+    const sectionId = parseInt(body.section_id, 10)
+    if (!Number.isInteger(sectionId) || sectionId <= 0) return fail('请选择所属分区')
+    const sec = await env.DB.prepare('SELECT id FROM sections WHERE id = ?').bind(sectionId).first()
+    if (!sec) return fail('所属分区不存在')
+    next.section_id = sectionId
+    changed = true
+  }
+  if (body.name !== undefined) {
+    const name = cleanLine(body.name, 20)
+    if (!name) return fail('请填写版块名称')
+    next.name = name
+    changed = true
+  }
+  if (body.slug !== undefined) {
+    const slug = cleanLine(body.slug, 30).toLowerCase()
+    if (!SLUG_FIELD_RE.test(slug)) return fail('版块标识需为 2–30 位小写字母、数字或连字符，且以字母或数字开头')
+    if (slug !== existing.slug) {
+      const dup = await env.DB.prepare('SELECT id FROM boards WHERE slug = ? AND id != ?').bind(slug, id).first()
+      if (dup) return fail('这个版块标识已被使用，换一个试试', 409)
+    }
+    next.slug = slug
+    changed = true
+  }
+  if (body.description !== undefined) {
+    next.description = cleanLine(body.description || '', 80)
+    changed = true
+  }
+  if (body.icon !== undefined) {
+    if (!BOARD_ICONS.includes(body.icon)) return fail('请选择有效的版块图标')
+    next.icon = body.icon
+    changed = true
+  }
+  if (body.color !== undefined) {
+    const color = parseAccentColor(body.color)
+    if (color === null) return fail('版块颜色需为 #RRGGBB 格式')
+    next.color = color || existing.color
+    changed = true
+  }
+  if (body.sort !== undefined) {
+    const sort = parseSortValue(body.sort)
+    if (Number.isNaN(sort)) return fail('排序需为 0–9999 的整数')
+    next.sort = sort === null ? existing.sort : sort
+    changed = true
+  }
+  if (!changed) return fail('没有需要修改的内容')
+  await env.DB.prepare(
+    'UPDATE boards SET section_id = ?, name = ?, slug = ?, description = ?, icon = ?, color = ?, sort = ? WHERE id = ?'
+  )
+    .bind(next.section_id, next.name, next.slug, next.description, next.icon, next.color, next.sort, id)
+    .run()
+  const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM threads WHERE board_id = ?').bind(id).first()
+  return json({ ok: true, board: { id, ...next, threads: cnt?.c ?? 0 } })
+}
+
+async function handleAdminDeleteBoard(env, id) {
+  const existing = await env.DB.prepare('SELECT id, name FROM boards WHERE id = ?').bind(id).first()
+  if (!existing) return fail('版块不存在', 404)
+  const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM threads WHERE board_id = ?').bind(id).first()
+  if ((cnt?.c ?? 0) > 0) return fail(`该版块下还有 ${cnt.c} 篇主题，不能删除（可先删除或迁移这些主题）`)
+  await env.DB.prepare('DELETE FROM boards WHERE id = ?').bind(id).run()
+  return json({ ok: true })
 }
 
 /* ------------------------------- 路由入口 ------------------------------- */
@@ -1823,6 +2141,23 @@ export async function onRequest(context) {
       if (path === '/admin/threads/batch' && method === 'POST') return await handleAdminBatchThreads(env, request)
       if (path === '/admin/replies' && method === 'GET') return await handleAdminReplies(env, url)
       if (path === '/admin/users' && method === 'GET') return await handleAdminUsers(env, url)
+      if (path === '/admin/boards' && method === 'GET') return await handleAdminBoards(env)
+      if (path === '/admin/boards' && method === 'POST') return await handleAdminCreateBoard(env, request)
+      if (path === '/admin/sections' && method === 'POST') return await handleAdminCreateSection(env, request)
+      const sdm = path.match(/^\/admin\/sections\/(\d{1,10})$/)
+      if (sdm) {
+        const sid = parseInt(sdm[1], 10)
+        if (method === 'PATCH') return await handleAdminUpdateSection(env, request, sid)
+        if (method === 'DELETE') return await handleAdminDeleteSection(env, sid)
+        return fail('不支持的请求方法', 405)
+      }
+      const bdm = path.match(/^\/admin\/boards\/(\d{1,10})$/)
+      if (bdm) {
+        const bid = parseInt(bdm[1], 10)
+        if (method === 'PATCH') return await handleAdminUpdateBoard(env, request, bid)
+        if (method === 'DELETE') return await handleAdminDeleteBoard(env, bid)
+        return fail('不支持的请求方法', 405)
+      }
       if (path === '/admin/settings' && method === 'GET') return await handleAdminGetSettings(env)
       if (path === '/admin/settings' && method === 'PUT') return await handleAdminUpdateSettings(env, request)
       if (path === '/admin/links' && method === 'POST') return await handleAdminCreateLink(env, request)
@@ -1889,6 +2224,11 @@ export async function onRequest(context) {
       const user = await getSessionUser(env, request)
       if (!user) return fail('请先登录后再查看积分', 401)
       return await handleCredits(env, url, user)
+    }
+    if (path === '/me/avatar' && (method === 'POST' || method === 'DELETE')) {
+      const user = await getSessionUser(env, request)
+      if (!user) return fail('请先登录后再操作', 401)
+      return method === 'POST' ? await handleUploadAvatar(env, request, user) : await handleRemoveAvatar(env, user)
     }
     if (path === '/me/notifications' && method === 'GET') {
       const user = await getSessionUser(env, request)
@@ -1957,6 +2297,9 @@ export async function onRequest(context) {
       if (!user) return fail('登录后才能关注用户', 401)
       return await toggleFollow(env, user, safeDecode(m[1]))
     }
+
+    m = path.match(/^\/users\/([^/]{1,64})\/avatar$/)
+    if (m && (method === 'GET' || method === 'HEAD')) return await handleGetAvatar(env, safeDecode(m[1]), method === 'HEAD', url.searchParams.has('v'))
 
     m = path.match(/^\/users\/([^/]{1,64})$/)
     if (m && method === 'GET') return await handleGetUser(env, request, safeDecode(m[1]))
