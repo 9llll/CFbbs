@@ -103,7 +103,6 @@ function catListHtml(compact = false) {
         .map((b) => {
           const active = isHome && activeBoard === b.slug
           return `<a class="cat-item cat-sub${active ? ' active' : ''}" href="/?board=${encodeURIComponent(b.slug)}" data-link>
-            <span class="cat-dot" style="background:${escapeHtml(b.color)}"></span>
             <span class="cat-name">${escapeHtml(b.name)}</span>
             <span class="cat-count">${b.thread_count}</span>
           </a>`

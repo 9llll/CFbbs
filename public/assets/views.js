@@ -40,23 +40,23 @@ export function emptyState(iconName, title, desc, actionHtml = '') {
   </div>`
 }
 
-function coverHtml(t) {
+// 程序生成的封面：只保留低饱和的版块色底 + 图标；plain=true 时不叠加角标（列表视图把状态标记放到标题行）
+function coverHtml(t, plain = false) {
   const b = t.board || {}
   const c = b.color || '#3b82f6'
   const c1 = mixHex(c, '#ffffff', 0.2)
   const c2 = mixHex(c, '#000000', 0.42)
-  const sec = b.section || {}
-  let badge
-  if (t.is_pinned) badge = `<span class="t-badge badge-pin">${icon('pin', 10)}置顶</span>`
-  else if (t.is_essence) badge = `<span class="t-badge badge-essence">${icon('sparkles', 10)}精华</span>`
-  else badge = `<span class="t-badge" style="background:${escapeHtml(sec.color || c)}">${escapeHtml(sec.name || '')}</span>`
+  let badge = ''
+  if (!plain) {
+    if (t.is_pinned) badge = `<span class="t-badge badge-pin">${icon('pin', 10)}置顶</span>`
+    else if (t.is_essence) badge = `<span class="t-badge badge-essence">${icon('sparkles', 10)}精华</span>`
+  }
 
   return `<div class="t-cover">
     <div class="cover-art" style="--c1:${c1};--c2:${c2}">
       <span class="cover-ring ring-a"></span>
       <span class="cover-ring ring-b"></span>
       <span class="cover-glyph">${icon(b.icon || 'chat', 28, '', 1.8)}</span>
-      <span class="cover-label">${escapeHtml(b.name || '')}</span>
     </div>
     ${t.cover ? `<img class="js-cover-img" src="${escapeHtml(t.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
     ${badge}
@@ -98,20 +98,25 @@ export function threadCard(t) {
   </a>`
 }
 
-/* 列表视图：一行一帖，含缩略封面、摘要与统计 */
+/* 列表视图：一行一帖，缩略封面 + 标题（含状态标记）+ 摘要 + 单行元信息 */
 export function threadRow(t) {
   const excerpt = (t.excerpt || '').replace(/\s+/g, ' ').trim()
+  const marks = [
+    t.is_pinned ? `<span class="row-mark row-mark-pin">${icon('pin', 10)}置顶</span>` : '',
+    t.is_essence ? `<span class="row-mark row-mark-essence">${icon('sparkles', 10)}精华</span>` : '',
+    t.is_locked ? `<span class="row-mark row-mark-lock" title="主题已锁定">${icon('lock', 11)}</span>` : '',
+  ].join('')
   return `<a class="t-row" href="/t/${t.id}" data-link>
-    <div class="t-row-cover">${coverHtml(t)}</div>
+    <div class="t-row-cover">${coverHtml(t, true)}</div>
     <div class="t-row-main">
-      <h3 class="t-row-title">${escapeHtml(t.title)}</h3>
+      <h3 class="t-row-title">${marks}${escapeHtml(t.title)}</h3>
       ${excerpt ? `<p class="t-row-excerpt">${escapeHtml(excerpt)}</p>` : ''}
       <div class="t-row-meta">
         <span class="t-author">
           ${avatarHtml(t.author, 18)}
           <span class="t-author-name">${escapeHtml(t.author.username)}</span>
         </span>
-        <span class="chip" style="--chip:${escapeHtml(t.board.color)}">${escapeHtml(t.board.name)}</span>
+        <span class="t-row-board"><i style="background:${escapeHtml(t.board.color)}"></i>${escapeHtml(t.board.name)}</span>
         ${t.has_poll ? `<span class="t-flag t-flag-poll" title="包含投票">${icon('bar-chart', 11)}投票</span>` : ''}
         ${resourceFlagHtml(t.resource)}
         <span class="t-date">${fmtDate(t.created_at)}</span>
@@ -220,26 +225,6 @@ function checkinCard() {
   </section>`
 }
 
-function quickLinksCard() {
-  const me = state.user
-  const items = [
-    { href: '/', label: '最新', iconName: 'clock', color: '#3b82f6' },
-    { href: '/?sort=hot', label: '热门', iconName: 'flame', color: '#f59e0b' },
-    { href: '/new', label: '发帖', iconName: 'pen-line', color: '#10b981' },
-    { href: me ? `/u/${encodeURIComponent(me.username)}` : '/login', label: '我的', iconName: 'user', color: '#8b5cf6' },
-  ]
-  return `<section class="card quick-card">
-    ${items
-      .map(
-        (it) => `<a class="quick-item" href="${it.href}" data-link>
-          <span class="quick-icon" style="background:${it.color}">${icon(it.iconName, 17)}</span>
-          <span>${it.label}</span>
-        </a>`
-      )
-      .join('')}
-  </section>`
-}
-
 function hotTagsCard() {
   const tags = state.meta?.hotTags || []
   if (!tags.length) return ''
@@ -267,12 +252,10 @@ function hotTagsCard() {
 
 function authorCard(author) {
   const color = author.color || '#3b82f6'
-  const c1 = mixHex(color, '#ffffff', 0.1)
-  const c2 = mixHex(color, '#38bdf8', 0.55)
   const stats = author.stats || { threads: 0, replies: 0, likes: 0 }
   const u = `/u/${encodeURIComponent(author.username)}`
   return `<section class="card profile-card">
-    <div class="profile-banner" style="background:linear-gradient(120deg, ${c1}, ${c2})"><span class="pb-blob"></span><span class="pb-blob pb-blob-2"></span></div>
+    <div class="profile-banner" style="--banner-color:${escapeHtml(color)}"></div>
     <div class="profile-body">
       <a class="profile-avatar" href="${u}" data-link aria-label="${escapeHtml(author.username)} 的主页">${avatarHtml(author, 56)}</a>
       <div class="profile-name-row"><a class="profile-name" href="${u}" data-link>${escapeHtml(author.username)}</a>${roleBadge(author.role)}</div>
@@ -314,7 +297,7 @@ export function renderRightRail(rail) {
   if (rail.kind === 'thread') {
     return authorCard(rail.author) + hotThreadsCard(rail.hot) + hotTagsCard()
   }
-  return siteProfileCard() + checkinCard() + quickLinksCard() + hotTagsCard()
+  return siteProfileCard() + checkinCard() + hotTagsCard()
 }
 
 /* ================================ 首页 / 列表 ================================ */

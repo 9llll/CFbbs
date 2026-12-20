@@ -7656,3 +7656,462 @@ select.text-input {
     flex-wrap: wrap;
   }
 }
+
+/* ==========================================================================
+   v1.9：首页视觉降噪 —— 统一蓝白基调，降低封面与侧栏色彩噪音，理顺信息层级
+   ========================================================================== */
+
+/* ----- 封面：低饱和版块色底 + 单色图标，替代高饱和渐变 ----- */
+.cover-art {
+  background: linear-gradient(
+    135deg,
+    color-mix(in oklab, var(--c1) 12%, var(--card-bg)),
+    color-mix(in oklab, var(--c2) 24%, var(--card-bg))
+  );
+}
+
+.cover-art::after {
+  background: radial-gradient(120px 90px at 86% 96%, color-mix(in oklab, var(--c2) 10%, transparent), transparent 72%);
+}
+
+.cover-ring {
+  border-color: color-mix(in oklab, var(--c2) 16%, transparent);
+}
+
+.ring-a {
+  background: color-mix(in oklab, var(--c2) 6%, transparent);
+}
+
+.ring-b {
+  opacity: 0.85;
+}
+
+.cover-glyph {
+  width: 2.8rem;
+  height: 2.8rem;
+  border-radius: 0.85rem;
+  color: color-mix(in oklab, var(--c2) 68%, var(--text-1));
+  background: color-mix(in oklab, var(--card-bg) 58%, transparent);
+  border: 1px solid color-mix(in oklab, var(--c2) 14%, transparent);
+  box-shadow: none;
+  backdrop-filter: blur(2px);
+}
+
+.t-row-cover .cover-glyph {
+  width: 2.05rem;
+  height: 2.05rem;
+  border-radius: 0.62rem;
+}
+
+.cover-label {
+  display: none;
+}
+
+/* 封面角标：浅底彩色字，替代高饱和实心块 */
+.t-badge {
+  gap: 3px;
+  padding: 3px 6px;
+  font-weight: 600;
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: none;
+  backdrop-filter: blur(4px);
+}
+
+.badge-pin {
+  color: #dc2626;
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.badge-essence {
+  color: #b45309;
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.t-lock {
+  width: 1.35rem;
+  height: 1.35rem;
+  color: var(--text-2);
+  background: color-mix(in oklab, var(--card-bg) 82%, transparent);
+}
+
+[data-theme="dark"] .t-badge {
+  background: rgba(15, 23, 42, 0.62);
+}
+
+[data-theme="dark"] .badge-pin {
+  color: #fca5a5;
+  background: rgba(15, 23, 42, 0.62);
+}
+
+[data-theme="dark"] .badge-essence {
+  color: #fcd34d;
+  background: rgba(15, 23, 42, 0.62);
+}
+
+[data-theme="dark"] .t-lock {
+  color: var(--text-2);
+  background: rgba(15, 23, 42, 0.6);
+}
+
+/* ----- 列表视图：封面缩小、状态标记移入标题行、元信息单行 ----- */
+.thread-list {
+  padding: 0.4rem 0.8rem 0.6rem;
+}
+
+.t-row {
+  gap: 0.8rem;
+  padding: 0.82rem 0.5rem;
+  border-radius: 0.65rem;
+}
+
+.t-row-cover {
+  width: 108px;
+  border: none;
+  border-radius: 0.55rem;
+  background: transparent;
+}
+
+.t-row-cover .t-cover {
+  border-radius: 0.55rem;
+}
+
+.t-row-title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.row-mark {
+  position: relative;
+  top: -1px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 1.1rem;
+  margin-right: 0.35rem;
+  padding: 0 0.32rem;
+  border-radius: 0.3rem;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.row-mark-pin {
+  color: #1d4ed8;
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.row-mark-essence {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.13);
+}
+
+.row-mark-lock {
+  padding: 0 0.2rem;
+  color: var(--text-4);
+  background: transparent;
+}
+
+[data-theme="dark"] .row-mark-pin {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.2);
+}
+
+[data-theme="dark"] .row-mark-essence {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.18);
+}
+
+.t-row-excerpt {
+  margin-top: 0.28rem;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
+.t-row-meta {
+  gap: 0.3rem 0.68rem;
+  padding-top: 0.5rem;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.t-row-board {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.t-row-board i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.t-row-meta .t-date {
+  color: var(--text-4);
+}
+
+.t-row-stats {
+  color: var(--text-4);
+}
+
+@media (max-width: 720px) {
+  .t-row {
+    gap: 0.65rem;
+    padding: 0.72rem 0.3rem;
+  }
+
+  .t-row-cover {
+    width: 90px;
+  }
+
+  .t-row-title {
+    font-size: 14px;
+  }
+
+  .t-row-excerpt {
+    font-size: 12.5px;
+  }
+}
+
+@media (max-width: 420px) {
+  .t-row-cover {
+    width: 76px;
+  }
+}
+
+/* 投票 / 资源标记：统一为描边弱标签，不再使用多种彩色底 */
+.t-flag {
+  height: 1.1rem;
+  padding: 0 0.34rem;
+  border: 1px solid var(--line-divider);
+  border-radius: 0.3rem;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.t-flag-poll,
+.t-flag-resource,
+.t-flag-resource.res-credits,
+.t-flag-resource.res-reply {
+  color: var(--text-3);
+  background: transparent;
+}
+
+[data-theme="dark"] .t-flag-poll,
+[data-theme="dark"] .t-flag-resource,
+[data-theme="dark"] .t-flag-resource.res-credits,
+[data-theme="dark"] .t-flag-resource.res-reply {
+  color: var(--text-3);
+  background: transparent;
+}
+
+/* ----- 卡片视图：更轻的边框与文字，版块名改为「色点 + 文字」 ----- */
+.thread-grid {
+  gap: 0.75rem;
+  padding: 0.8rem;
+}
+
+.t-card {
+  border-color: color-mix(in oklab, var(--line-divider) 85%, transparent);
+  border-radius: 0.8rem;
+}
+
+.t-card:hover {
+  border-color: color-mix(in oklab, var(--primary) 50%, var(--line-divider));
+  box-shadow: 0 10px 24px -22px color-mix(in oklab, var(--primary) 55%, transparent);
+  transform: translateY(-1px);
+}
+
+.t-body {
+  padding: 0.68rem 0.72rem 0.72rem;
+}
+
+.t-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.t-author {
+  margin-top: 0.52rem;
+}
+
+.t-foot {
+  gap: 0.4rem;
+  margin-top: 0.42rem;
+  color: var(--text-4);
+}
+
+.t-foot .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  padding: 0;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.t-foot .chip::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--chip, var(--primary));
+}
+
+[data-theme="dark"] .t-foot .chip {
+  color: var(--text-3);
+  background: transparent;
+}
+
+/* ----- 左侧分区：小节标题保留色点，子版块去掉彩色圆点，降低计数存在感 ----- */
+.cat-list {
+  padding: 0.3rem 0.4rem 0.45rem;
+}
+
+.cat-group + .cat-group {
+  margin-top: 0.28rem;
+  padding-top: 0.28rem;
+  border-top-color: color-mix(in oklab, var(--line-divider) 65%, transparent);
+}
+
+.cat-item {
+  gap: 0.42rem;
+  padding: 0.34rem 0.55rem;
+  border-radius: 0.5rem;
+  font-size: 12.5px;
+}
+
+.cat-dot {
+  width: 5px;
+  height: 5px;
+}
+
+.cat-group > .cat-item:not(.cat-sub) {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.cat-sub {
+  padding: 0.32rem 0.55rem 0.32rem 1.28rem;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+.cat-sub:hover,
+.cat-sub.active {
+  font-weight: 500;
+}
+
+.cat-item .cat-count {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-4);
+}
+
+/* ----- 信息流头部：排序标签改为浅底文字页签 ----- */
+.feed-tabs {
+  gap: 0.15rem;
+  padding: 0;
+  background: transparent;
+}
+
+.feed-tab {
+  height: 1.9rem;
+  padding: 0 0.62rem;
+  border-radius: 0.5rem;
+}
+
+.feed-tab.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  box-shadow: none;
+}
+
+/* ----- 右栏：个人卡浅色横幅、签到卡去底色、整体更安静 ----- */
+.profile-card .profile-banner {
+  height: 3.9rem;
+  background: linear-gradient(
+    135deg,
+    color-mix(in oklab, var(--banner-color, var(--primary)) 18%, var(--card-bg)),
+    color-mix(in oklab, var(--banner-color, var(--primary)) 5%, var(--card-bg))
+  );
+}
+
+.pb-blob,
+.pb-blob-2 {
+  display: none;
+}
+
+.profile-avatar {
+  box-shadow: 0 0 0 1px var(--line-divider), 0 6px 14px -12px rgba(15, 23, 42, 0.25);
+}
+
+.checkin-body {
+  gap: 0.5rem;
+  padding: 0.55rem 0.95rem 0.85rem;
+}
+
+.checkin-stats {
+  gap: 0;
+}
+
+.checkin-stat {
+  padding: 0.1rem 0.3rem 0.2rem;
+  border-radius: 0;
+  background: transparent;
+}
+
+.checkin-stat + .checkin-stat {
+  border-left: 1px solid var(--line-divider);
+}
+
+.checkin-stat b {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.checkin-stat span {
+  font-size: 10.5px;
+  color: var(--text-4);
+}
+
+/* v1.9 补充：深色下封面图标提亮；列表元信息右侧成组（日期 + 数据） */
+[data-theme="dark"] .cover-glyph {
+  color: color-mix(in oklab, var(--c1) 72%, #ffffff);
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.t-row-meta .t-date {
+  margin-left: auto;
+}
+
+.t-row-stats {
+  margin-left: 0;
+}
+
+@media (max-width: 720px) {
+  .t-row-meta .t-date {
+    margin-left: 0;
+  }
+
+  .t-row-stats {
+    margin-left: auto;
+  }
+}
