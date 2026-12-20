@@ -3011,9 +3011,9 @@ a.profile-name:hover {
 .user-head {
   position: relative;
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 1rem;
-  margin-top: -2.1rem;
+  margin-top: -2.5rem;
   padding: 0 1.25rem 1.2rem;
 }
 
@@ -3029,6 +3029,7 @@ a.profile-name:hover {
 .user-info {
   flex: 1;
   min-width: 0;
+  padding-top: 2.85rem;
   padding-bottom: 0.1rem;
 }
 
@@ -4905,10 +4906,17 @@ body.admin-layout .layout {
 
   .user-stats {
     justify-content: center;
+    gap: 0.65rem;
+    font-size: 11.5px;
+  }
+
+  .user-stats b {
+    font-size: 13.5px;
   }
 
   .user-info {
     width: 100%;
+    padding-top: 0.2rem;
   }
 
   .board-desc-link {
