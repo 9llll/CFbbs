@@ -6,6 +6,7 @@ import {
   USERNAME_RE, pickColor, cleanText, cleanLine, normalizeTags, pageParam, isValidHttpUrl,
   rowToListItem, THREAD_LIST_SELECT, stripMarkdown, settingsFromRows, avatarUrlFor,
 } from '../_lib/util.js'
+import { hasObjectStore, isAvatarKey, makeAvatarKey, putAvatarObject, deleteAvatarObject } from '../_lib/storage.js'
 
 const PAGE_SIZE = 12
 const MAX_PAGE_SIZE = 24
@@ -1390,7 +1391,7 @@ async function handleAdminUpdateUser(env, request, id, actor) {
 }
 
 async function handleAdminDeleteUser(env, id, actor) {
-  const target = await env.DB.prepare('SELECT id, username, role FROM users WHERE id = ?').bind(id).first()
+  const target = await env.DB.prepare('SELECT id, username, role, avatar FROM users WHERE id = ?').bind(id).first()
   if (!target) return fail('用户不存在', 404)
   if (target.id === actor.id) return fail('不能删除自己的账号', 400)
   if (target.role === 'admin') {
@@ -1445,6 +1446,8 @@ async function handleAdminDeleteUser(env, id, actor) {
   stmts.push(env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id))
   stmts.push(env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id))
   await env.DB.batch(stmts)
+  // 用户已删除，同时清理 R2 中的头像对象（旧 data URL 随行删除即可）
+  if (typeof target.avatar === 'string') await deleteAvatarObject(env, target.avatar)
 
   // 该用户在其他主题下的回复被移除后，重排剩余楼层并校正回复数
   for (const tid of affectedIds) {
@@ -1842,7 +1845,7 @@ function parseAvatarDataUrl(input) {
   if (!{ 'image/png': isPng, 'image/jpeg': isJpg, 'image/webp': isWebp }[mime]) {
     return { error: '图片内容与格式不符，请上传真实的 JPG / PNG / WebP 图片' }
   }
-  return { value: { mime, dataUrl: text } }
+  return { value: { mime, bytes, dataUrl: text } }
 }
 
 async function loadMeUser(env, id) {
@@ -1852,38 +1855,115 @@ async function loadMeUser(env, id) {
   return row ? await buildMe(env, row) : null
 }
 
+// 上传头像：已绑定 R2 时二进制写入对象存储、D1 只存对象 key（storage: 'r2'）；
+// 未绑定 R2 的本地环境回退到把 data URL 存进 D1（storage: 'd1'），保证功能可用。
 async function handleUploadAvatar(env, request, user) {
   const body = await readBody(request)
   const parsed = parseAvatarDataUrl(body.avatar)
   if (parsed.error) return fail(parsed.error)
-  await env.DB.prepare('UPDATE users SET avatar = ?, avatar_ver = avatar_ver + 1 WHERE id = ?').bind(parsed.value.dataUrl, user.id).run()
-  return json({ ok: true, user: await loadMeUser(env, user.id) })
+  const prev = await env.DB.prepare('SELECT avatar FROM users WHERE id = ?').bind(user.id).first()
+  const prevStored = typeof prev?.avatar === 'string' ? prev.avatar : ''
+  let storage = 'd1'
+  let stored = parsed.value.dataUrl
+  if (hasObjectStore(env)) {
+    const key = makeAvatarKey(user.id, parsed.value.mime)
+    await putAvatarObject(env, key, parsed.value.bytes, parsed.value.mime)
+    try {
+      await env.DB.prepare('UPDATE users SET avatar = ?, avatar_ver = avatar_ver + 1 WHERE id = ?').bind(key, user.id).run()
+    } catch (err) {
+      // 写库失败时清理刚上传的对象，避免产生孤儿文件
+      await deleteAvatarObject(env, key)
+      throw err
+    }
+    stored = key
+    storage = 'r2'
+    if (isAvatarKey(prevStored) && prevStored !== key) await deleteAvatarObject(env, prevStored)
+  } else {
+    await env.DB.prepare('UPDATE users SET avatar = ?, avatar_ver = avatar_ver + 1 WHERE id = ?').bind(stored, user.id).run()
+  }
+  return json({ ok: true, user: await loadMeUser(env, user.id), storage })
 }
 
 async function handleRemoveAvatar(env, user) {
+  const prev = await env.DB.prepare('SELECT avatar FROM users WHERE id = ?').bind(user.id).first()
   await env.DB.prepare('UPDATE users SET avatar = NULL, avatar_ver = avatar_ver + 1 WHERE id = ?').bind(user.id).run()
+  if (prev && typeof prev.avatar === 'string') await deleteAvatarObject(env, prev.avatar)
   return json({ ok: true, user: await loadMeUser(env, user.id) })
 }
 
 async function handleGetAvatar(env, username, headOnly, hasVersion) {
   const row = await env.DB.prepare('SELECT avatar FROM users WHERE username = ?').bind(username).first()
-  const m = row && typeof row.avatar === 'string' ? row.avatar.match(AVATAR_DATA_RE) : null
-  if (!m) return fail('还没有上传头像', 404)
-  let bytes
-  try {
-    bytes = decodeBase64(m[2])
-  } catch {
-    return fail('头像数据损坏', 404)
+  const stored = row && typeof row.avatar === 'string' ? row.avatar : ''
+  const cacheHeaders = {
+    'cache-control': hasVersion ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
+    'x-content-type-options': 'nosniff',
   }
-  return new Response(headOnly ? null : bytes, {
-    status: 200,
-    headers: {
-      'content-type': m[1],
-      'content-length': String(bytes.length),
-      'cache-control': hasVersion ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
-      'x-content-type-options': 'nosniff',
-    },
-  })
+  // 旧格式兼容：avatar 列里仍是 data URL（未重新上传过的历史头像）
+  if (stored.startsWith('data:')) {
+    const m = stored.match(AVATAR_DATA_RE)
+    if (!m) return fail('头像数据损坏', 404)
+    let bytes
+    try {
+      bytes = decodeBase64(m[2])
+    } catch {
+      return fail('头像数据损坏', 404)
+    }
+    return new Response(headOnly ? null : bytes, {
+      status: 200,
+      headers: { ...cacheHeaders, 'content-type': m[1], 'content-length': String(bytes.length) },
+    })
+  }
+  // 新格式：avatar 列存 R2 对象 key，从对象存储读取二进制
+  if (!isAvatarKey(stored) || !hasObjectStore(env)) return fail('还没有上传头像', 404)
+  if (headOnly) {
+    const meta = await env.FILES.head(stored)
+    if (!meta) return fail('还没有上传头像', 404)
+    const headers = new Headers(cacheHeaders)
+    headers.set('content-type', meta.httpMetadata?.contentType || 'application/octet-stream')
+    headers.set('content-length', String(meta.size))
+    if (meta.httpEtag) headers.set('etag', meta.httpEtag)
+    return new Response(null, { status: 200, headers })
+  }
+  const obj = await env.FILES.get(stored)
+  if (!obj) return fail('还没有上传头像', 404)
+  const headers = new Headers(cacheHeaders)
+  headers.set('content-type', obj.httpMetadata?.contentType || 'application/octet-stream')
+  headers.set('content-length', String(obj.size))
+  if (obj.httpEtag) headers.set('etag', obj.httpEtag)
+  return new Response(obj.body, { status: 200, headers })
+}
+
+// 把历史遗留的 data URL 头像批量转存到 R2，并清空 D1 中的大字段（仅管理员）
+async function handleAdminMigrateAvatars(env) {
+  if (!hasObjectStore(env)) return fail('尚未绑定对象存储（R2），无法迁移头像', 400)
+  const rows = (await env.DB.prepare("SELECT id, avatar FROM users WHERE avatar LIKE 'data:image/%'").all()).results || []
+  let migrated = 0
+  let skipped = 0
+  let failed = 0
+  for (const row of rows) {
+    const text = typeof row.avatar === 'string' ? row.avatar : ''
+    const parsed = parseAvatarDataUrl(text)
+    if (parsed.error) {
+      skipped += 1
+      continue
+    }
+    const key = makeAvatarKey(row.id, parsed.value.mime)
+    try {
+      await putAvatarObject(env, key, parsed.value.bytes, parsed.value.mime)
+      // 条件更新：只替换仍停留在旧 data URL 的记录，避免覆盖迁移期间用户的新上传
+      const res = await env.DB.prepare('UPDATE users SET avatar = ? WHERE id = ? AND avatar = ?').bind(key, row.id, text).run()
+      if (!(res.meta?.changes ?? 0)) {
+        await deleteAvatarObject(env, key)
+        skipped += 1
+        continue
+      }
+      migrated += 1
+    } catch {
+      await deleteAvatarObject(env, key)
+      failed += 1
+    }
+  }
+  return json({ ok: true, storage: 'r2', total: rows.length, migrated, skipped, failed })
 }
 
 /* ------------------------------- 分区与版块管理 ------------------------------- */
@@ -2143,6 +2223,7 @@ export async function onRequest(context) {
       if (path === '/admin/users' && method === 'GET') return await handleAdminUsers(env, url)
       if (path === '/admin/boards' && method === 'GET') return await handleAdminBoards(env)
       if (path === '/admin/boards' && method === 'POST') return await handleAdminCreateBoard(env, request)
+      if (path === '/admin/storage/migrate-avatars' && method === 'POST') return await handleAdminMigrateAvatars(env)
       if (path === '/admin/sections' && method === 'POST') return await handleAdminCreateSection(env, request)
       const sdm = path.match(/^\/admin\/sections\/(\d{1,10})$/)
       if (sdm) {

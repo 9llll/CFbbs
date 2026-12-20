@@ -1,12 +1,13 @@
 # 羡鱼社区 · CFbbs
 
-一个部署在 **Cloudflare Pages + D1** 上的轻量论坛。前端是无构建的纯静态 SPA，后端是 Pages Functions（单一路由），数据存放在 D1（SQLite）。界面布局参考 [www.3x3.top](https://www.3x3.top/) 的 Fuwari 风格：悬浮圆角导航栏、三栏布局（分区导航 / 主题卡片流 / 个人信息栏）、蓝白配色并支持深色模式。
+一个部署在 **Cloudflare Pages + D1 + R2** 上的轻量论坛。前端是无构建的纯静态 SPA，后端是 Pages Functions（单一路由），文本与结构化数据存放在 D1（SQLite），用户上传的文件（头像等）存放在 R2 对象存储，D1 只保存短对象 key。界面布局参考 [www.3x3.top](https://www.3x3.top/) 的 Fuwari 风格：悬浮圆角导航栏、三栏布局（分区导航 / 主题卡片流 / 个人信息栏）、蓝白配色并支持深色模式。
 
 - 线上地址：<https://cfbbs-ada.pages.dev>
-- 当前版本：**v1.7**（用户头像上传 + 后台分区 / 版块管理）
+- 当前版本：**v1.8**（用户上传文件迁移至 R2 对象存储）
 - 源码仓库：<https://github.com/9llll/CFbbs>
 - Cloudflare Pages 项目：`cfbbs`（生产分支 `main`）
 - D1 数据库：`cfbbs-db`（绑定名 `DB`，区域 APAC）
+- R2 存储桶：`cfbbs-files`（绑定名 `FILES`，存放头像等用户上传文件）
 
 ## 功能
 
@@ -43,10 +44,16 @@
 - 主题卡片 / 列表视图显示资源标记（`资源 · 直接下载` / `资源 · N 积分` / `资源 · 回复下载`）；主题页展示资源卡片（图标色条 + 标题 / 下载方式与价格 / 资源名 / 说明 / 状态说明，右侧为操作按钮与下载次数；按钮：立即下载 / 已兑换 · 立即下载 / 支付 N 积分下载 / 回复后下载 / 登录后 xx / 去签到赚积分）；回复下载未解锁时回复编辑器给出提示
 - 级联清理：删除主题（含后台批量删除）或删除用户时同步清理其资源、解锁记录与下载记录；删除资源主题不影响双方已产生的积分流水
 
+**文件存储（v1.8）**
+- 用户上传文件统一放到 R2 对象存储（`wrangler.toml` 中 `FILES → cfbbs-files`），D1 的 `users.avatar` 只保存短对象 key（`avatars/{userId}/{随机串}.{ext}`），不再把 base64 图片写进数据库
+- 头像读取接口 `GET /api/users/:username/avatar` 直接从 R2 返回二进制（带 ETag 与强缓存头）；更换头像 / 移除头像 / 删除用户时同步删除旧 R2 对象，避免产生孤儿文件
+- 历史 data URL 头像保持兼容（读取时自动解码）；管理员可调用 `POST /api/admin/storage/migrate-avatars` 一次性把遗留的 data URL 头像转存到 R2 并清空 D1 中的大字段
+- 若部署环境未绑定 `FILES`（例如尚未创建 R2 桶），上传会自动回退为旧的 D1 data URL 方式（响应 `storage: 'd1'`），功能不中断
+
 **头像与版块管理（v1.7）**
-- **头像上传**：个人设置页选择 JPG / PNG / WebP 图片（原图 ≤ 5MB），浏览器自动居中裁成 256×256 并压缩为 WebP（不支持时退回 JPEG）后提交；服务端再校验 data URL 格式、真实文件头与 ≤ 300KB 体积，存入 `users.avatar`
+- **头像上传**：个人设置页选择 JPG / PNG / WebP 图片（原图 ≤ 5MB），浏览器自动居中裁成 256×256 并压缩为 WebP（不支持时退回 JPEG）后提交；服务端再校验 data URL 格式、真实文件头与 ≤ 300KB 体积，随后把二进制写入 R2，`users.avatar` 仅记录对象 key（未绑定 R2 时回退为 D1 data URL）
 - 头像接口 `GET /api/users/:username/avatar?v=<版本>` 返回真实图片与强缓存头（上传 / 移除都会让 `avatar_ver` 自增使旧地址失效）；所有用户对象（主题列表、主题详情、回复、用户主页、通知、积分排行、后台列表、导航与抽屉）统一返回 `avatar` 地址，未上传时回退为用户名首字彩色头像
-- 可一键移除头像恢复首字头像；删除用户时头像随用户行一并清理
+- 可一键移除头像恢复首字头像；删除用户时同步清理其 R2 头像对象
 - **版块管理**（`/admin?tab=boards`）：新增后台「版块管理」模块，按分区卡片展示全部版块（图标、名称、标识、说明、主题数、排序），支持新建 / 编辑 / 删除**分区**（名称 ≤ 20 字、标识 2–30 位小写字母数字连字符、主题色、排序）与**版块**（所属分区、名称、标识、说明 ≤ 80 字、图标、主题色、排序），版块可跨分区移动
 - 校验：名称必填、标识格式与唯一性（冲突 409）、颜色需为 `#RRGGBB`、排序 0–9999、图标白名单校验、版块所属分区必须存在；所有接口仅管理员可用（未登录 401、普通用户 403）
 - 删除保护：有主题的版块、含版块的分区均不可删除（返回 400 并提示数量），避免误删内容
@@ -115,7 +122,7 @@ cfbbs/
 │     ├─ util.js / api.js / store.js
 ├─ functions/                  # Cloudflare Pages Functions
 │  ├─ api/[[path]].js          # 论坛 API 单一路由
-│  ├─ _lib/{http,auth,util}.js # Cookie / 会话 / 密码哈希 / 校验与查询辅助
+│  ├─ _lib/{http,auth,util,storage}.js # Cookie / 会话 / 密码哈希 / 校验查询 / R2 对象存储辅助
 │  ├─ feed.xml.js              # RSS
 │  ├─ sitemap.xml.js           # 站点地图
 │  └─ robots.txt.js
@@ -129,15 +136,15 @@ cfbbs/
 │  └─ seed.sql                 # 演示数据（先 DELETE 再 INSERT，可重复执行）
 ├─ scripts/
 │  ├─ gen-seed.mjs             # 生成 db/seed.sql
-│  ├─ smoke-test.mjs           # 接口冒烟测试（378 项）
+│  ├─ smoke-test.mjs           # 接口冒烟测试（380 项）
 │  └─ set-password.mjs         # 重置账号密码
-├─ wrangler.toml               # Pages 配置 + D1 绑定
+├─ wrangler.toml               # Pages 配置 + D1 / R2 绑定
 └─ .github/workflows/deploy.yml# 可选：push 即自动部署
 ```
 
 ## 数据表
 
-`users`（含 `signature`、`banned_until`、`ban_reason`、`credits`、`avatar` 头像 data URL 与 `avatar_ver` 版本号）、`sections`、`boards`、`threads`（含 `edited_at` 最后编辑时间）、`thread_tags`、`replies`、`likes`、`sessions`、`favorites`、`follows`、`polls`、`poll_options`、`poll_votes`、`checkins`（每日签到，主键 `(user_id, day)` 保证每天一次）、`credit_logs`（积分流水）、`notifications`（站内通知）、`settings`（站点设置键值对）、`friend_links`（友情链接）、`thread_resources`（主题资源下载，`mode` 为 `direct` / `credits` / `reply`，`thread_id` 唯一）、`resource_unlocks`（积分下载解锁记录，主键 `(resource_id, user_id)`）、`resource_downloads`（资源下载记录，`user_id = 0` 表示游客），索引与约束见 `db/schema.sql`。
+`users`（含 `signature`、`banned_until`、`ban_reason`、`credits`、`avatar` 头像 R2 对象 key（兼容旧 data URL）与 `avatar_ver` 版本号）、`sections`、`boards`、`threads`（含 `edited_at` 最后编辑时间）、`thread_tags`、`replies`、`likes`、`sessions`、`favorites`、`follows`、`polls`、`poll_options`、`poll_votes`、`checkins`（每日签到，主键 `(user_id, day)` 保证每天一次）、`credit_logs`（积分流水）、`notifications`（站内通知）、`settings`（站点设置键值对）、`friend_links`（友情链接）、`thread_resources`（主题资源下载，`mode` 为 `direct` / `credits` / `reply`，`thread_id` 唯一）、`resource_unlocks`（积分下载解锁记录，主键 `(resource_id, user_id)`）、`resource_downloads`（资源下载记录，`user_id = 0` 表示游客），索引与约束见 `db/schema.sql`。
 
 ## 本地开发
 
@@ -167,6 +174,9 @@ npx wrangler d1 execute cfbbs-db --remote --file=db/migrate-v1.5.sql
 npx wrangler d1 execute cfbbs-db --remote --file=db/migrate-v1.6.sql
 npx wrangler d1 execute cfbbs-db --remote --file=db/migrate-v1.7.sql
 
+# 首次部署前创建 R2 存储桶（已存在可跳过）
+npx wrangler r2 bucket create cfbbs-files
+
 # 1. 初始化线上 D1（首次或需要重置数据时执行；会清空并重建演示数据）
 npm run db:remote
 
@@ -174,7 +184,7 @@ npm run db:remote
 npm run deploy
 ```
 
-`wrangler.toml` 已声明 D1 绑定（`DB → cfbbs-db`），部署时会自动生效；若在 Cloudflare 控制台新建了同名项目，请确认 Pages 项目的生产分支为 `main`，并保留 `wrangler.toml` 中的绑定。
+`wrangler.toml` 已声明 D1 绑定（`DB → cfbbs-db`）与 R2 绑定（`FILES → cfbbs-files`），部署时会自动生效；若在 Cloudflare 控制台新建了同名项目，请确认 Pages 项目的生产分支为 `main`，并保留 `wrangler.toml` 中的绑定。
 
 **自动部署（可选）**：仓库已带 `.github/workflows/deploy.yml`。在 GitHub 仓库 `Settings → Secrets and variables → Actions` 添加 `CLOUDFLARE_API_TOKEN`（权限 Cloudflare Pages: Edit）与 `CLOUDFLARE_ACCOUNT_ID` 后，push 到 `main` 即自动部署。
 
@@ -201,8 +211,9 @@ npm run deploy
 | POST | `/replies/:id/like` | 回复点赞 / 取消（回复作者 +1 积分，取消不扣回） |
 | GET | `/users/:username` | 用户资料（含头像 `avatar`、签名档、封禁状态、积分、粉丝 / 关注数、关注状态）、主题、最近回复 |
 | GET | `/users/:username/avatar` | 用户头像图片（公开；带 `?v=` 时返回 `Cache-Control: immutable`，未上传或不存在 404，支持 HEAD） |
-| POST | `/me/avatar` | 上传头像（登录）：`{ avatar: "data:image/(png\|jpeg\|webp);base64,..." }`，≤ 300KB 且文件头与声明格式一致；返回 `{ ok, user }`（含新头像地址与版本） |
-| DELETE | `/me/avatar` | 移除头像（登录），恢复首字头像并递增版本号 |
+| POST | `/me/avatar` | 上传头像（登录）：`{ avatar: "data:image/(png\|jpeg\|webp);base64,..." }`，≤ 300KB 且文件头与声明格式一致；写入 R2 后返回 `{ ok, user, storage: 'r2' }`（未绑定 R2 时回退 D1，`storage: 'd1'`） |
+| DELETE | `/me/avatar` | 移除头像（登录），删除 R2 对象、恢复首字头像并递增版本号 |
+| POST | `/admin/storage/migrate-avatars` | 把历史 data URL 头像批量转存到 R2 并清空 D1 字段（管理员；未绑定 R2 返回 400）：返回 `{ ok, storage, total, migrated, skipped, failed }` |
 | POST | `/users/:username/follow` | 关注 / 取消关注（登录；新关注时给被关注者发 `follow` 通知） |
 | GET | `/me/favorites` | 我的收藏列表：`page`（登录） |
 | POST | `/me/checkin` | 每日签到（登录，每个自然日一次）：返回 `{ ok, reward, streak, credits, checked_in_today }`，重复签到 409 |
@@ -223,7 +234,7 @@ npm run deploy
 | POST | `/admin/users/:id/ban` | 封禁用户：`{ days, reason }`，`days` 取 0（永久）/ 1–3650，默认 7；`reason` ≤ 80 字；同时清空该用户全部会话（管理员） |
 | POST | `/admin/users/:id/unban` | 解除封禁（管理员） |
 | POST | `/admin/users/:id/password` | 重置用户密码：`{ password }`（6–72 位），同时清空该用户全部会话（管理员） |
-| DELETE | `/admin/users/:id` | 删除用户及其全部内容（含积分流水、签到、通知；管理员） |
+| DELETE | `/admin/users/:id` | 删除用户及其全部内容（含积分流水、签到、通知与 R2 头像对象；管理员） |
 | GET | `/admin/boards` | 分区与版块总览：`{ sections: [{ id, name, slug, color, sort, board_count, thread_count, boards: [{ id, section_id, name, slug, description, icon, color, sort, threads }] }], section_total, board_total }`（管理员） |
 | POST | `/admin/sections` | 新建分区：`{ name, slug, color?, sort? }`（标识 2–30 位小写字母 / 数字 / 连字符，重复 409；管理员） |
 | PATCH | `/admin/sections/:id` | 编辑分区（支持部分字段；管理员） |

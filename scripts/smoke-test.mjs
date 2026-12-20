@@ -1433,17 +1433,25 @@ section('头像上传与展示')
   check('校验失败不会写入头像', stillNone.data.user?.avatar === null)
 
   const up1 = await req('/api/me/avatar', { method: 'POST', cookie: avCookie, body: { avatar: TINY_PNG_URL } })
-  check('上传 PNG 头像成功并返回带版本号的地址', up1.status === 200 && up1.data.user?.avatar === `/api/users/${avEnc}/avatar?v=1`, JSON.stringify(up1.data.user))
+  const avUrl1 = up1.data.user?.avatar
+  check(
+    '上传 PNG 头像成功：写入 R2 对象存储并返回带版本号的地址',
+    up1.status === 200 && up1.data.storage === 'r2' && avUrl1 === `/api/users/${avEnc}/avatar?v=1`,
+    JSON.stringify({ storage: up1.data.storage, user: up1.data.user })
+  )
   const up2 = await req('/api/me/avatar', { method: 'POST', cookie: avCookie, body: { avatar: TINY_PNG_URL } })
   const avUrl2 = up2.data.user?.avatar
   check('再次上传版本号递增（缓存失效）', up2.status === 200 && avUrl2 === `/api/users/${avEnc}/avatar?v=2`)
+  const oldObjRes = await fetch(BASE + avUrl1)
+  await oldObjRes.arrayBuffer()
+  check('旧版本地址仍解析到最新头像（版本号仅用于缓存失效）', oldObjRes.status === 200, String(oldObjRes.status))
 
   const getRes = await fetch(BASE + avUrl2)
   const getBuf = await getRes.arrayBuffer()
   check(
-    '头像接口返回真实图片（类型 / 长度 / 强缓存）',
-    getRes.status === 200 && getRes.headers.get('content-type') === 'image/png' && getBuf.byteLength === 70 && getRes.headers.get('cache-control') === 'public, max-age=31536000, immutable',
-    `${getRes.status} ${getRes.headers.get('content-type')} ${getBuf.byteLength}`
+    '头像接口从 R2 返回真实图片（类型 / 长度 / 强缓存 / ETag）',
+    getRes.status === 200 && getRes.headers.get('content-type') === 'image/png' && getBuf.byteLength === 70 && getRes.headers.get('cache-control') === 'public, max-age=31536000, immutable' && !!getRes.headers.get('etag') && getRes.headers.get('x-content-type-options') === 'nosniff',
+    `${getRes.status} ${getRes.headers.get('content-type')} ${getBuf.byteLength} etag=${getRes.headers.get('etag')}`
   )
   const headRes = await fetch(BASE + avUrl2, { method: 'HEAD' })
   check('头像接口支持 HEAD', headRes.status === 200 && headRes.headers.get('content-length') === '70')
@@ -1486,6 +1494,18 @@ section('头像上传与展示')
   const oldAv = await req(avUrl2)
   check('移除头像后恢复首字头像且旧地址 404', rm.status === 200 && rm.data.user?.avatar === null && detailAfter.data.thread.author?.avatar === null && oldAv.status === 404)
 
+  // 历史 data URL 头像迁移到 R2（仅管理员），当前数据已在 R2，迁移数量应为 0
+  const migAnon = await req('/api/admin/storage/migrate-avatars', { method: 'POST' })
+  const migUser = await req('/api/admin/storage/migrate-avatars', { method: 'POST', cookie: avCookie })
+  const migAdm = await req('/api/admin/storage/migrate-avatars', { method: 'POST', cookie: adminCookie })
+  check(
+    '头像迁移接口：未登录 401 / 普通用户 403 / 管理员可调用且无遗留数据',
+    migAnon.status === 401 && migUser.status === 403 && migAdm.status === 200 && migAdm.data.ok === true && migAdm.data.storage === 'r2' && migAdm.data.migrated === 0 && migAdm.data.failed === 0,
+    JSON.stringify({ anon: migAnon.status, user: migUser.status, adm: migAdm.data })
+  )
+
+  // 给待删除用户重新上传头像，验证删除用户会清理其 R2 头像对象
+  await req('/api/me/avatar', { method: 'POST', cookie: avCookie, body: { avatar: TINY_PNG_URL } })
   await req(`/api/threads/${avTid}`, { method: 'DELETE', cookie: avCookie })
   const delAvUser = await req(`/api/admin/users/${avId}`, { method: 'DELETE', cookie: adminCookie })
   const goneUser = await req('/api/users/' + avEnc)

@@ -8,3 +8,9 @@ pages_build_output_dir = "public"
 binding = "DB"
 database_name = "cfbbs-db"
 database_id = "074875f1-05f6-42df-95a4-e513501e5888"
+
+# R2 对象存储绑定（Pages Functions 中通过 env.FILES 访问）
+# 用户上传的文件（头像等）存放在 R2，D1 只保存对象 key；开启对象存储后头像会自动写入 R2
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "cfbbs-files"

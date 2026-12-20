@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS users (
   ban_reason TEXT NOT NULL DEFAULT '',
   -- 积分（签到 / 发帖 / 回复 / 获赞累计）
   credits INTEGER NOT NULL DEFAULT 0,
-  -- 头像：data URL（image/png | jpeg | webp，≤ 300KB）；avatar_ver 每次上传 / 移除自增，用作缓存版本
+  -- 头像：v1.8 起存 R2 对象 key（avatars/{userId}/{随机串}.{ext}）；历史数据可能仍是 data URL（image/png | jpeg | webp，≤ 300KB）
+  -- avatar_ver 每次上传 / 移除自增，用作头像地址缓存版本
   avatar TEXT,
   avatar_ver INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
